@@ -10,7 +10,6 @@ import { enforceAbuseProtection, formatCooldownDuration } from '../utils/abusePr
 import { createEmbed } from '../utils/embeds.js';
 import { isCommandEnabled } from '../services/commandAccessService.js';
 import { buildVoteRow } from '../utils/suggestionVotes.js';
-import { handleMigrateCommand } from '../utils/channelMigrator.js';
 
 // ==========================================
 // إعدادات نظام الاقتراحات
@@ -85,6 +84,23 @@ https://discord.com/channels/1343103634761715755/1536436773020897311
 
 **نتشرفو بخدمتكم، ونتمنّاو نكونو عند حسن ظنكم دائمًا. 🤍<:emoji141:1495087751152926872>**`;
 
+// تحميل أمر النقل بشكل آمن: لو الملف ناقص أو فيه خطأ، البوت يشتغل عادي ويكتب الخطأ في الـ logs
+let migrateHandler = null;
+let migrateLoadTried = false;
+
+async function runMigrateCommand(message) {
+  if (!migrateLoadTried) {
+    migrateLoadTried = true;
+    try {
+      const mod = await import('../utils/channelMigrator.js');
+      migrateHandler = mod.handleMigrateCommand;
+    } catch (error) {
+      logger.error('channelMigrator.js failed to load, the migrate command is disabled:', error);
+    }
+  }
+  return migrateHandler ? migrateHandler(message) : false;
+}
+
 export default {
   name: Events.MessageCreate,
   async execute(message, client) {
@@ -92,7 +108,7 @@ export default {
       if (message.author.bot || !message.guild) return;
 
       // نقل الصور بين الرومات: نقل  (أو: نقل #القديم #الجديد)
-      if (await handleMigrateCommand(message)) return;
+      if (await runMigrateCommand(message)) return;
 
       if (message.channel.id === SUGGESTION_CHANNEL_ID) {
         await handleSuggestion(message);
