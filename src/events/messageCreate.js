@@ -10,6 +10,7 @@ import { enforceAbuseProtection, formatCooldownDuration } from '../utils/abusePr
 import { createEmbed } from '../utils/embeds.js';
 import { isCommandEnabled } from '../services/commandAccessService.js';
 import { buildVoteRow } from '../utils/suggestionVotes.js';
+import { handleMigrateCommand } from '../utils/channelMigrator.js';
 
 // ==========================================
 // إعدادات نظام الاقتراحات
@@ -89,6 +90,9 @@ export default {
   async execute(message, client) {
     try {
       if (message.author.bot || !message.guild) return;
+
+      // نقل الصور بين الرومات: نقل  (أو: نقل #القديم #الجديد)
+      if (await handleMigrateCommand(message)) return;
 
       if (message.channel.id === SUGGESTION_CHANNEL_ID) {
         await handleSuggestion(message);
