@@ -8,17 +8,35 @@ import { logger } from './logger.js';
 // الرول (وأي رول فوقه، والأدمن، ومالك السيرفر) اللي يقدر يستخدم الأمر
 const REQUIRED_ROLE_ID = '1414751141706731691';
 
-// لو كتبت "نقل" لحاله، ينقل من هذا الروم إلى هذا الروم
-const DEFAULT_SOURCE_ID = '1438625938630770851';
-const DEFAULT_TARGET_ID = '1583880652128788722';
-
 // كل الصور تنزل باسم وصورة هذا الحساب (عن طريق ويب هوك).
 // اتركه فاضي '' لو تبي البوت يرسلها باسمه مع اسم صاحب الصورة تحتها
 const IDENTITY_USER_ID = '1130639421167898736';
 
+// الخط اللي ينزل بعد كل صورة (GIF). اتركه فاضي '' لو ما تبي خط
+// تنبيه: ارفعه في روم ما راح تحذفه، لأن الرابط يموت لو انحذف الروم اللي رفعته فيه
+const DIVIDER_LINE_GIF =
+  'https://cdn.discordapp.com/attachments/1438625938630770851/1445174869645066381/g-1.gif?ex=6b27a93a&is=6b2657ba&hm=270e6085584e064d461578b9aee8f3e188a33c0218a40ff734242de0367fbae6&';
+
+// ==========================================
+// أزواج النقل الجاهزة (الاسم → من أي روم إلى أي روم)
+//   نقل            → الزوج default
+//   نقل رجال       → الزوج "رجال"  (شيل // وحط الايديات)
+//   onlyAnimated: true  → ينقل المتحرك فقط (GIF وفيديو) ويتخطى الصور الثابتة
+// الروم الهدف يقدر يكون روم عادي أو فورم/ميديا
+// ==========================================
+const PRESETS = {
+  default: {
+    source: '1438625938630770851',
+    target: '1583880652128788722',
+    onlyAnimated: true,
+  },
+  // رجال: { source: 'ايدي_روم_الرجال_القديم', target: 'ايدي_روم_الرجال_الجديد', onlyAnimated: false },
+  // بنات: { source: 'ايدي_روم_البنات_القديم', target: 'ايدي_روم_البنات_الجديد', onlyAnimated: false },
+};
+
 const MOD = '<:moderator:1519524179396005908>';
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // أكبر ملف يرفعه البوت (10MB، الملفات الأكبر تتخطى)
-const DELAY_MS = 800;                    // انتظار بين كل صورة والثانية (عشان حدود ديسكورد)
+const DELAY_MS = 900;                    // انتظار بين كل صورة والثانية (عشان حدود ديسكورد)
 const CAPTION_TIMEZONE = 'Asia/Riyadh';
 
 let running = false; // نقل واحد فقط في نفس الوقت
@@ -26,6 +44,7 @@ let running = false; // نقل واحد فقط في نفس الوقت
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const MEDIA_EXT = /\.(png|jpe?g|gif|webp|mp4|mov|webm)$/i;
+const ANIMATED_EXT = /\.(gif|mp4|mov|webm)$/i;
 
 function say(message, text) {
   return message.channel
@@ -67,16 +86,22 @@ function extractItems(msg) {
       a.contentType?.startsWith('video/') ||
       MEDIA_EXT.test(a.name || '');
     if (isMedia) {
-      items.push({ type: 'file', url: a.url, name: a.name || 'file', size: a.size || 0 });
+      const animated =
+        a.contentType === 'image/gif' ||
+        a.contentType?.startsWith('video/') ||
+        ANIMATED_EXT.test(a.name || '');
+      items.push({ type: 'file', url: a.url, name: a.name || 'file', size: a.size || 0, animated });
     }
   }
 
   if (items.length === 0) {
-    const links = new Set();
+    const seen = new Set();
     for (const e of msg.embeds) {
-      if (['gifv', 'image', 'video'].includes(e.type) && e.url) links.add(e.url);
+      if (!['gifv', 'image', 'video'].includes(e.type) || !e.url || seen.has(e.url)) continue;
+      seen.add(e.url);
+      const animated = e.type === 'gifv' || e.type === 'video' || /\.gif(\?|$)/i.test(e.url);
+      items.push({ type: 'link', url: e.url, animated });
     }
-    for (const url of links) items.push({ type: 'link', url });
   }
 
   return items;
@@ -104,20 +129,37 @@ function captionFor(msg) {
   return `-# 👤 ${name} • ${date}`;
 }
 
-async function repost(target, msg, item, withCaption, webhook, identity) {
-  // الطريقة 1: ويب هوك باسم وصورة الحساب المحدد
+const isForumChannel = ch =>
+  ch.type === ChannelType.GuildForum || ch.type === ChannelType.GuildMedia;
+
+async function repost(target, msg, item, withCaption, webhook, identity, label) {
+  const forum = isForumChannel(target);
+
+  // الطريقة 1: ويب هوك باسم وصورة الحساب المحدد (يشتغل مع الفورم كمان)
   if (webhook && identity) {
-    const payload = {
+    const base = {
       username: identity.name,
       avatarURL: identity.avatar,
       allowedMentions: { parse: [] },
     };
+
+    const payload = { ...base };
     if (item.type === 'file') {
       payload.files = [new AttachmentBuilder(item.url, { name: item.name })];
     } else {
       payload.content = item.url;
     }
-    await webhook.send(payload);
+    if (forum) payload.threadName = label;
+
+    const sent = await webhook.send(payload);
+
+    if (DIVIDER_LINE_GIF) {
+      await webhook.send({
+        ...base,
+        content: DIVIDER_LINE_GIF,
+        ...(forum ? { threadId: sent.channelId } : {}),
+      });
+    }
     return;
   }
 
@@ -132,22 +174,19 @@ async function repost(target, msg, item, withCaption, webhook, identity) {
     payload.content = caption ? `${caption}\n${item.url}` : item.url;
   }
 
-  const isForum =
-    target.type === ChannelType.GuildForum || target.type === ChannelType.GuildMedia;
-
-  if (isForum) {
-    const who = msg.member?.displayName || msg.author?.username || 'Image';
-    const date = msg.createdAt.toLocaleDateString('en-GB', { timeZone: CAPTION_TIMEZONE });
-    await target.threads.create({ name: `${who} • ${date}`.slice(0, 100), message: payload });
+  if (forum) {
+    const thread = await target.threads.create({ name: label, message: payload });
+    if (DIVIDER_LINE_GIF) await thread.send({ content: DIVIDER_LINE_GIF });
   } else {
     await target.send(payload);
+    if (DIVIDER_LINE_GIF) await target.send({ content: DIVIDER_LINE_GIF });
   }
 }
 
 // ==========================================
 // تنفيذ النقل
 // ==========================================
-async function migrateImages(message, sourceId, targetId) {
+async function migrateImages(message, sourceId, targetId, onlyAnimated) {
   if (running) {
     return say(message, '**فيه عملية نقل شغالة الحين، انتظر لين تخلص**');
   }
@@ -161,10 +200,7 @@ async function migrateImages(message, sourceId, targetId) {
   if (!source || !target) return say(message, '**ما لقيت واحد من الرومين، تأكد من الايديات**');
   if (!source.messages) return say(message, '**الروم المصدر لازم يكون روم كتابي (مو فويس ولا فورم)**');
 
-  const targetOk =
-    target.isTextBased?.() ||
-    target.type === ChannelType.GuildForum ||
-    target.type === ChannelType.GuildMedia;
+  const targetOk = target.isTextBased?.() || isForumChannel(target);
   if (!targetOk) return say(message, '**الروم الهدف غير مدعوم**');
 
   running = true;
@@ -173,10 +209,12 @@ async function migrateImages(message, sourceId, targetId) {
   try {
     const status = await say(message, `**جاري قراءة رسائل <#${source.id}>...**`);
 
-    // نجهز الويب هوك (للروم الكتابي العادي فقط)
+    // نجهز الويب هوك (روم عادي أو فورم/ميديا)
     let identity = null;
     let webhookNote = '';
-    const canWebhook = [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(target.type);
+    const canWebhook =
+      [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(target.type) ||
+      isForumChannel(target);
 
     if (IDENTITY_USER_ID && canWebhook) {
       identity = await resolveIdentity(message.guild);
@@ -189,19 +227,21 @@ async function migrateImages(message, sourceId, targetId) {
       } else {
         webhookNote = '**ما لقيت الحساب المحدد، فالصور نزلت باسم البوت**\n';
       }
-    } else if (IDENTITY_USER_ID && !canWebhook) {
-      webhookNote = '**الروم الهدف فورم/ميديا، فالصور نزلت باسم البوت**\n';
     }
 
     const messages = await fetchAllMessages(source);
     const work = [];
     for (const msg of messages) {
-      const items = extractItems(msg);
+      const items = extractItems(msg).filter(it => !onlyAnimated || it.animated);
       items.forEach((item, i) => work.push({ msg, item, first: i === 0 }));
     }
 
     if (work.length === 0) {
-      await status?.edit({ content: `${MOD} **ما لقيت أي صور أو GIF في <#${source.id}>**` }).catch(() => {});
+      await status
+        ?.edit({
+          content: `${MOD} **ما لقيت ${onlyAnimated ? 'أي GIF أو فيديو' : 'أي صور أو GIF'} في <#${source.id}>**`,
+        })
+        .catch(() => {});
       return true;
     }
 
@@ -215,7 +255,8 @@ async function migrateImages(message, sourceId, targetId) {
         continue;
       }
       try {
-        await repost(target, msg, item, first, webhook, identity);
+        const label = `${source.name} #${done + 1}`.slice(0, 100);
+        await repost(target, msg, item, first, webhook, identity, label);
         done++;
       } catch (error) {
         failed++;
@@ -233,7 +274,7 @@ async function migrateImages(message, sourceId, targetId) {
 
     const summary =
       `${MOD} **تم النقل من <#${source.id}> إلى <#${target.id}>**\n` +
-      `**تم نقل:** ${done} من ${work.length}\n` +
+      `**تم نقل:** ${done} من ${work.length}${onlyAnimated ? ' (المتحرك فقط)' : ''}\n` +
       (skipped ? `**تخطيت (حجم أكبر من 10MB):** ${skipped}\n` : '') +
       (failed ? `**فشل:** ${failed}\n` : '') +
       webhookNote +
@@ -249,36 +290,46 @@ async function migrateImages(message, sourceId, targetId) {
 
 // ==========================================
 // الأمر:
-//   نقل                      → من الروم الافتراضي إلى الروم الافتراضي
-//   نقل #القديم #الجديد      → من وإلى رومات تحددها
+//   نقل                      → الزوج default
+//   نقل رجال                 → زوج جاهز باسم "رجال" (من PRESETS)
+//   نقل #القديم #الجديد      → رومات تحددها (أضف كلمة "متحرك" لو تبي المتحرك فقط)
 // ==========================================
 export async function handleMigrateCommand(message) {
   try {
-    const first = message.content.trim().split(/\s+/)[0];
-    if (first !== 'نقل') return false;
-    if (!hasRequiredRoleOrHigher(message.member, message.guild)) return false;
+    const parts = message.content.trim().split(/\s+/);
+    if (parts[0] !== 'نقل') return false;
 
+    if (!hasRequiredRoleOrHigher(message.member, message.guild)) {
+      await say(message, `**❌ هذا الأمر لأصحاب رتبة <@&${REQUIRED_ROLE_ID}> وما فوقها فقط**`);
+      return true;
+    }
+
+    const args = parts.slice(1);
     const ids = [...message.content.matchAll(/\d{17,20}/g)].map(m => m[0]);
 
-    let sourceId;
-    let targetId;
+    // 1) رومات محددة: نقل #القديم #الجديد
+    if (ids.length >= 2) {
+      const onlyAnimated = args.includes('متحرك');
+      await migrateImages(message, ids[0], ids[1], onlyAnimated);
+      return true;
+    }
 
-    if (ids.length === 0) {
-      sourceId = DEFAULT_SOURCE_ID;
-      targetId = DEFAULT_TARGET_ID;
-    } else if (ids.length >= 2) {
-      [sourceId, targetId] = ids;
-    } else {
+    // 2) زوج جاهز: نقل  /  نقل رجال
+    const key = args.length === 0 ? 'default' : args[0];
+    const preset = PRESETS[key];
+
+    if (!preset) {
+      const names = Object.keys(PRESETS).map(k => (k === 'default' ? '(بدون شي)' : k)).join(' ، ');
       await say(
         message,
         '**طريقة الاستخدام:**\n' +
-        '`نقل` لحاله ينقل من الروم الافتراضي إلى الروم الافتراضي.\n' +
-        'أو `نقل #القديم #الجديد` لرومات تحددها.',
+        `الأزواج الجاهزة: ${names}\n` +
+        'أو `نقل #القديم #الجديد` لرومات تحددها (وأضف `متحرك` لو تبي المتحرك فقط).',
       );
       return true;
     }
 
-    await migrateImages(message, sourceId, targetId);
+    await migrateImages(message, preset.source, preset.target, !!preset.onlyAnimated);
     return true;
   } catch (error) {
     logger.error('Error handling migrate command:', error);
