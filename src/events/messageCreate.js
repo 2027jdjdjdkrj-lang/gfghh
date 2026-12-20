@@ -120,6 +120,8 @@ export default {
         return;
       }
 
+      if (await handleEmbedCommand(message)) return;
+
       handleAutoResponse(message);
 
       const handledStaffCommand = await handleStaffDirectCommands(message);
@@ -395,6 +397,40 @@ async function handleSuggestion(message) {
   } catch (error) {
     logger.error('Error handling suggestion:', error);
   }
+}
+
+async function handleEmbedCommand(message) {
+  const raw = message.content.trim();
+  if (!raw.startsWith('تصميم')) return false;
+
+  const rest = raw.slice('تصميم'.length).trim();
+  if (!rest) {
+    await message.reply('اكتب هكذا: `تصميم العنوان | النص`').catch(() => {});
+    return true;
+  }
+
+  const [first, ...others] = rest.split('|');
+  const hasTitle = others.length > 0;
+  const title = hasTitle ? first.trim() : null;
+  const description = (hasTitle ? others.join('|') : first).trim();
+
+  if (!description) {
+    await message.reply('❌ اكتب نصًا بعد `|`').catch(() => {});
+    return true;
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(0x1e1f22)
+    .setDescription(description.slice(0, 4096));
+
+  if (title) embed.setTitle(title.slice(0, 256));
+
+  const image = message.attachments.find((a) => a.contentType?.startsWith('image/'));
+  if (image) embed.setImage(image.url);
+
+  await message.channel.send({ embeds: [embed] }).catch(() => {});
+  await message.delete().catch(() => {});
+  return true;
 }
 
 function handleAutoResponse(message) {
