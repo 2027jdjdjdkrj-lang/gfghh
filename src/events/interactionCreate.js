@@ -1,4 +1,12 @@
-import { Events, MessageFlags } from 'discord.js';
+import {
+  Events,
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  MessageFlags,
+  PermissionFlagsBits,
+} from 'discord.js';
 import { logger } from '../utils/logger.js';
 import { getGuildConfig } from '../services/config/guildConfig.js';
 import {
@@ -19,6 +27,53 @@ import { resolveSlashAccessKey } from '../utils/messageAdapter.js';
 import { isCollectorManagedComponent } from '../utils/collectorComponents.js';
 import { ResponseCoordinator } from '../utils/responseCoordinator.js';
 import { enforceDefaultCommandPermissions } from '../utils/permissionGuard.js';
+import { buildVoteRow, toggleVote } from '../utils/suggestionVotes.js';
+import { isFeedbackInteraction, handleFeedbackInteraction } from '../utils/feedbackSystem.js';
+
+// ==========================================
+// نظام الاقتراحات: أزرار التصويت
+// ==========================================
+const SUG_MOD = '<:moderator:1519524179396005908>';
+
+const SUG_MESSAGES = {
+  up: {
+    added: `${SUG_MOD} **تم تسجيل تصويتك بالموافقة على الاقتراح**`,
+    removed: `${SUG_MOD} **تم إلغاء تصويتك بالموافقة على الاقتراح**`,
+  },
+  down: {
+    added: `${SUG_MOD} **تم تسجيل تصويتك برفض الاقتراح**`,
+    removed: `${SUG_MOD} **تم إلغاء تصويتك برفض الاقتراح**`,
+  },
+};
+
+async function handleSuggestionVote(interaction) {
+  try {
+    const type = interaction.customId === 'sug_up' ? 'up' : 'down';
+    const result = toggleVote(interaction.message.id, interaction.user.id, type);
+
+    await interaction.update({ components: [buildVoteRow(result.up, result.down)] });
+
+    await interaction.followUp({
+      content: SUG_MESSAGES[type][result.action],
+      flags: MessageFlags.Ephemeral,
+    });
+  } catch (error) {
+    logger.error('Error handling suggestion vote:', error);
+    if (!interaction.replied && !interaction.deferred) {
+      await interaction.reply({
+        content: '❌ تعذر تسجيل التصويت.',
+        flags: MessageFlags.Ephemeral,
+      }).catch(() => {});
+    }
+  }
+}
+
+// ==========================================
+// إعدادات أزرار نظام العروض (Offers System)
+// ==========================================
+const randomColor = () => Math.floor(Math.random() * 0xffffff);
+const OFFER_INFO_EMOJI = '<:Gemini_Generated_Image_vzqcwfvzq:1495078839322280137>';
+const OFFER_DELETE_EMOJI = '<:Gemini_Generated_Image_csza3lcsz:1495076791302357123>';
 
 const COMMAND_ERROR_SUBTYPES = {
   warn: 'warn_failed',
@@ -46,9 +101,101 @@ function withTraceContext(context = {}, traceContext = {}) {
   };
 }
 
+async function ensureFallbackReply(interaction, content = '❌ حدث خطأ أثناء تنفيذ التفاعل.') {
+  if (!interaction || typeof interaction.reply !== 'function') return;
+  if (interaction.replied || interaction.deferred) return;
+  await interaction.reply({
+    content,
+    flags: MessageFlags.Ephemeral,
+  }).catch(() => {});
+}
+
+async function handleOfferButtons(interaction) {
+  const [action, ownerId, dividerId] = interaction.customId.split(':');
+
+  if (action === 'offer_info') {
+    const member = await interaction.guild?.members.fetch(ownerId).catch(() => null);
+    const user = member?.user || await interaction.client.users.fetch(ownerId).catch(() => null);
+
+    const createdAt = user?.createdAt || new Date();
+    const ageDays = Math.max(0, Math.floor((Date.now() - createdAt.getTime()) / (1000 * 60 * 60 * 24)));
+    const ageMonths = Math.floor(ageDays / 30);
+
+    const rolesList = member
+      ? member.roles.cache
+          .filter(r => r.id !== interaction.guild.id)
+          .sort((a, b) => b.position - a.position)
+          .map(r => r.name)
+          .join(' . ') || 'None'
+      : 'None';
+
+    const infoEmbed = new EmbedBuilder()
+      .setColor(randomColor())
+      .setTitle(`${OFFER_INFO_EMOJI} **Offer Information**`)
+      .addFields(
+        { name: 'User', value: `<@${ownerId}>` },
+        { name: 'Tag', value: `\`${user?.username || ownerId}\`` },
+        { name: 'Account Age', value: `${ageDays} days (${ageMonths} months)` },
+        { name: 'Roles', value: rolesList.slice(0, 1024) },
+      )
+      .setTimestamp();
+
+    const profileRow = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setLabel('Owner Profile')
+        .setEmoji(OFFER_INFO_EMOJI)
+        .setStyle(ButtonStyle.Link)
+        .setURL(`https://discord.com/users/${ownerId}`),
+    );
+
+    await interaction.reply({
+      embeds: [infoEmbed],
+      components: [profileRow],
+      flags: MessageFlags.Ephemeral,
+    });
+    return true;
+  }
+
+  if (action === 'offer_delete') {
+    const canDelete =
+      interaction.user.id === ownerId ||
+      interaction.memberPermissions?.has(PermissionFlagsBits.ManageMessages);
+
+    if (!canDelete) {
+      await interaction.reply({
+        content: `${OFFER_DELETE_EMOJI} You do not have permission to delete this offer.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return true;
+    }
+
+    await interaction.message.delete().catch(() => {});
+    if (dividerId) {
+      await interaction.channel?.messages.delete(dividerId).catch(() => {});
+    }
+    await interaction.reply({
+      content: `${OFFER_DELETE_EMOJI} Offer deleted successfully.`,
+      flags: MessageFlags.Ephemeral,
+    });
+    return true;
+  }
+
+  return false;
+}
+
 export default {
   name: Events.InteractionCreate,
   async execute(interaction, client) {
+    // أزرار نظام الاقتراحات
+    if (interaction.isButton() && (interaction.customId === 'sug_up' || interaction.customId === 'sug_down')) {
+      return handleSuggestionVote(interaction);
+    }
+
+    // نظام الفيدباك (أزرار + نماذج)
+    if (isFeedbackInteraction(interaction)) {
+      return handleFeedbackInteraction(interaction);
+    }
+
     const interactionTraceContext = createInteractionTraceContext(interaction);
     interaction.traceContext = interactionTraceContext;
     interaction.traceId = interactionTraceContext.traceId;
@@ -167,6 +314,7 @@ export default {
               commandName: interaction.commandName,
               subtype: COMMAND_ERROR_SUBTYPES[interaction.commandName] || error?.context?.subtype,
             }, interactionTraceContext));
+            await ensureFallbackReply(interaction, '❌ حدث خطأ أثناء تنفيذ الأمر.');
           }
         } else if (interaction.isAutocomplete()) {
           const autocompleteCommand = client.commands.get(interaction.commandName);
@@ -185,7 +333,7 @@ export default {
           }
 
           const focusedOption = interaction.options.getFocused(true);
-          
+
           if (interaction.commandName === 'apply' && focusedOption.name === 'application') {
             try {
               const { getApplicationRoles } = await import('../utils/database.js');
@@ -193,10 +341,10 @@ export default {
               const roleName = interaction.options.getString('application', false);
 
               const filtered = roles.filter(role =>
-                role.enabled !== false && 
+                role.enabled !== false &&
                 role.name.toLowerCase().startsWith(roleName?.toLowerCase() || '')
               );
-              
+
               await interaction.respond(
                 filtered.slice(0, 25).map(role => ({
                   name: `${role.name}${role.enabled === false ? ' (disabled)' : ''}`,
@@ -220,7 +368,7 @@ export default {
               const filtered = roles.filter(role =>
                 role.name.toLowerCase().startsWith(appName?.toLowerCase() || '')
               );
-              
+
               await interaction.respond(
                 filtered.slice(0, 25).map(role => ({
                   name: `${role.name}${role.enabled === false ? ' (disabled)' : ''}`,
@@ -240,9 +388,9 @@ export default {
               const { getAllReactionRoleMessages, deleteReactionRoleMessage } = await import('../services/reactionRoleService.js');
               const guildId = interaction.guildId;
               const guild = interaction.guild;
-              
+
               let panels = await getAllReactionRoleMessages(client, guildId);
-              
+
               if (!panels || panels.length === 0) {
                 await interaction.respond([]);
                 return;
@@ -253,13 +401,13 @@ export default {
                 if (!panel.messageId || !panel.channelId) {
                   continue;
                 }
-                
+
                 const channel = guild.channels.cache.get(panel.channelId);
                 if (!channel) {
                   await deleteReactionRoleMessage(client, guildId, panel.messageId).catch(() => {});
                   continue;
                 }
-                
+
                 const msg = await channel.messages.fetch(panel.messageId).catch(() => null);
                 if (!msg) {
                   await deleteReactionRoleMessage(client, guildId, panel.messageId).catch(() => {});
@@ -267,24 +415,24 @@ export default {
                 }
                 validPanels.push(panel);
               }
-              
+
               if (validPanels.length === 0) {
                 await interaction.respond([]);
                 return;
               }
-              
+
               const choices = await Promise.all(
                 validPanels.slice(0, 25).map(async panel => {
                   try {
                     const channel = guild.channels.cache.get(panel.channelId);
                     if (!channel) return null;
-                    
+
                     const msg = await channel.messages.fetch(panel.messageId).catch(() => null);
                     if (!msg) return null;
-                    
+
                     const title = msg?.embeds?.[0]?.title ?? 'Untitled Panel';
                     const channelName = channel?.name ?? 'unknown';
-                    
+
                     return {
                       name: `${title} (${channelName})`.substring(0, 100),
                       value: panel.messageId
@@ -294,7 +442,7 @@ export default {
                   }
                 })
               );
-              
+
               const validChoices = choices.filter(c => c !== null);
               await interaction.respond(validChoices);
             } catch (error) {
@@ -307,6 +455,23 @@ export default {
             }
           }
         } else if (interaction.isButton()) {
+          if (
+            interaction.customId.startsWith('offer_info:') ||
+            interaction.customId.startsWith('offer_delete:')
+          ) {
+            try {
+              await handleOfferButtons(interaction);
+            } catch (error) {
+              await handleInteractionError(interaction, error, withTraceContext({
+                type: 'button',
+                customId: interaction.customId,
+                handler: 'offers'
+              }, interactionTraceContext));
+              await ensureFallbackReply(interaction, '❌ تعذر تنفيذ زر العرض.');
+            }
+            return;
+          }
+
           if (interaction.customId.startsWith('shared_todo_')) {
             const parts = interaction.customId.split('_');
             const buttonType = parts.slice(0, 3).join('_');
@@ -417,7 +582,6 @@ export default {
 
           if (!modal) {
             if (!interaction.customId.includes(':')) {
-
               return;
             }
 
@@ -465,6 +629,8 @@ export default {
             traceId: interactionTraceContext.traceId
           });
         }
+
+        await ensureFallbackReply(interaction, '❌ تعذر إتمام التفاعل بسبب خطأ غير متوقع.');
       }
     });
   }
