@@ -9,7 +9,7 @@ export const botConfig = {
         type: 2,
       },
       {
-        name: "Cryot",
+        name: "dms for support",
         type: 2,
       },
     ],
