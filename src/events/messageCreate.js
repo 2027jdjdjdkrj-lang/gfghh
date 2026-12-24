@@ -1,10 +1,4 @@
 import { Events, EmbedBuilder, AttachmentBuilder, PermissionsBitField } from 'discord.js';
-import {
-  joinVoiceChannel,
-  getVoiceConnection,
-  entersState,
-  VoiceConnectionStatus,
-} from '@discordjs/voice';
 import { logger } from '../utils/logger.js';
 import { parsePrefixCommand } from '../utils/prefixParser.js';
 import { supportsPrefixExecution, executePrefixCommand, resolvePrefixAccessKey } from '../utils/messageAdapter.js';
@@ -46,16 +40,6 @@ const SUGGESTION_TIMEZONE = 'Asia/Riyadh';
 // ==========================================
 const REQUIRED_ROLE_ID = '1414751141706731691';
 const TARGET_VOICE_CHANNEL_ID = '1391735874924052560';
-
-// ==========================================
-// إعدادات عداد الأعضاء + دخول البوت للروم الصوتي
-// ==========================================
-const MEMBER_COUNT_CHANNEL_ID = '1408480160377737319';
-const BOT_VOICE_CHANNEL_ID = '1391735874924052560';
-const MIN_RENAME_GAP = 5 * 60 * 1000; // ديسكورد يحدد تغيير اسم الروم (مرتين كل 10 دقائق)
-
-// الأوامر التي ترد عليها للإدارة فقط
-const STAFF_ONLY_REPLIES = new Set(['خط', 'تفضل']);
 
 const TAFADDAL_REPLY = `> **السلام عليڪم**
 > **هـنـا طـاقـم عمـل**
@@ -117,87 +101,10 @@ async function runMigrateCommand(message) {
   return migrateHandler ? migrateHandler(message) : false;
 }
 
-// ==========================================
-// عداد الأعضاء + الروم الصوتي (يشتغل مرة واحدة فقط)
-// ==========================================
-let serverTasksStarted = false;
-let lastCounterUpdate = 0;
-let counterTimer = null;
-
-async function updateMemberCount(client) {
-  try {
-    const channel = await client.channels.fetch(MEMBER_COUNT_CHANNEL_ID);
-    if (!channel) return;
-
-    const name = `Members: ${channel.guild.memberCount}`;
-    if (channel.name === name) return;
-
-    await channel.setName(name, 'تحديث عدد الأعضاء');
-    lastCounterUpdate = Date.now();
-  } catch (error) {
-    logger.error('updateMemberCount failed:', error);
-  }
-}
-
-function scheduleCounterUpdate(client) {
-  if (counterTimer) return;
-  const wait = Math.max(0, MIN_RENAME_GAP - (Date.now() - lastCounterUpdate));
-  counterTimer = setTimeout(async () => {
-    counterTimer = null;
-    await updateMemberCount(client);
-  }, wait);
-}
-
-async function joinBotVoice(client) {
-  try {
-    const channel = await client.channels.fetch(BOT_VOICE_CHANNEL_ID);
-    if (!channel?.isVoiceBased()) return;
-
-    if (getVoiceConnection(channel.guild.id)) return;
-
-    const connection = joinVoiceChannel({
-      channelId: channel.id,
-      guildId: channel.guild.id,
-      adapterCreator: channel.guild.voiceAdapterCreator,
-      selfDeaf: true,
-    });
-
-    // لو انقطع البوت أو انسحب، يرجع تلقائياً
-    connection.on(VoiceConnectionStatus.Disconnected, async () => {
-      try {
-        await Promise.race([
-          entersState(connection, VoiceConnectionStatus.Signalling, 5000),
-          entersState(connection, VoiceConnectionStatus.Connecting, 5000),
-        ]);
-      } catch {
-        connection.destroy();
-        setTimeout(() => joinBotVoice(client), 5000);
-      }
-    });
-  } catch (error) {
-    logger.error('joinBotVoice failed:', error);
-  }
-}
-
-function startServerTasks(client) {
-  if (serverTasksStarted) return;
-  serverTasksStarted = true;
-
-  updateMemberCount(client);
-  setInterval(() => updateMemberCount(client), 10 * 60 * 1000);
-
-  client.on(Events.GuildMemberAdd, () => scheduleCounterUpdate(client));
-  client.on(Events.GuildMemberRemove, () => scheduleCounterUpdate(client));
-
-  joinBotVoice(client);
-}
-
 export default {
   name: Events.MessageCreate,
   async execute(message, client) {
     try {
-      startServerTasks(client);
-
       if (message.author.bot || !message.guild) return;
 
       // نقل الصور بين الرومات: نقل  (أو: نقل #القديم #الجديد)
@@ -526,46 +433,9 @@ async function handleEmbedCommand(message) {
   return true;
 }
 
-// أمر: Come in, my friend  -> البوت يدخل الروم الصوتي الذي أنت فيه (للإدارة فقط)
-async function handleJoinVoice(message) {
-  const voiceChannel = message.member?.voice?.channel;
-
-  if (!voiceChannel) {
-    await message.reply('❌ لازم تكون داخل روم صوتي أول.').catch(() => {});
-    return;
-  }
-
-  const me = message.guild.members.me;
-  const perms = voiceChannel.permissionsFor(me);
-  if (!perms?.has(['Connect', 'Speak'])) {
-    await message.reply('❌ ما عندي صلاحية الدخول لهذا الروم.').catch(() => {});
-    return;
-  }
-
-  try {
-    const connection = joinVoiceChannel({
-      channelId: voiceChannel.id,
-      guildId: message.guild.id,
-      adapterCreator: message.guild.voiceAdapterCreator,
-      selfDeaf: true,
-    });
-
-    await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
-    await message.reply(`✅ دخلت **${voiceChannel.name}**`).catch(() => {});
-  } catch (error) {
-    logger.error('join voice failed:', error);
-    await message.reply('❌ ما قدرت أدخل الروم.').catch(() => {});
-  }
-}
-
 function handleAutoResponse(message) {
   try {
     const content = message.content.trim().toLowerCase();
-
-    // "خط" و "تفضل": فقط للرتبة الإدارية وما فوقها
-    if (STAFF_ONLY_REPLIES.has(content) && !hasRequiredRoleOrHigher(message.member, message.guild)) {
-      return;
-    }
 
     if (content === 'ip') {
       message.reply('144.217.62.159:7777').catch(() => {});
@@ -583,10 +453,6 @@ function handleAutoResponse(message) {
       message.reply(TAQDIM_REPLY).catch(() => {});
     } else if (content === 'اعلان' || content === 'إعلان') {
       message.reply(IALAN_REPLY).catch(() => {});
-    } else if (content === 'come in, my friend') {
-      if (hasRequiredRoleOrHigher(message.member, message.guild)) {
-        handleJoinVoice(message);
-      }
     }
   } catch (error) {
     logger.error('Error handling auto response:', error);
