@@ -203,6 +203,22 @@ function startServerTasks(client) {
   client.on(Events.GuildMemberRemove, () => scheduleCounterUpdate(client));
 
   joinBotVoice(client);
+
+  // فحص كل دقيقة: لو البوت طلع من الروم الصوتي أو انقطع الاتصال، يرجع
+  setInterval(async () => {
+    try {
+      const voice = await getVoiceLib();
+      if (!voice) return;
+      const channel = await client.channels.fetch(BOT_VOICE_CHANNEL_ID).catch(() => null);
+      if (!channel) return;
+      const conn = voice.getVoiceConnection(channel.guild.id);
+      if (!conn || conn.state.status === voice.VoiceConnectionStatus.Destroyed) {
+        await joinBotVoice(client);
+      }
+    } catch (error) {
+      logger.error('voice health check failed:', error);
+    }
+  }, 60 * 1000);
 }
 
 export default {
