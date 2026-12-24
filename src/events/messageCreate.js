@@ -1,5 +1,10 @@
-import { Events, EmbedBuilder, AttachmentBuilder, PermissionsBitField, ChannelType } from 'discord.js';
-import { joinVoiceChannel, getVoiceConnection } from '@discordjs/voice';
+import { Events, EmbedBuilder, AttachmentBuilder, PermissionsBitField } from 'discord.js';
+import {
+  joinVoiceChannel,
+  getVoiceConnection,
+  entersState,
+  VoiceConnectionStatus,
+} from '@discordjs/voice';
 import { logger } from '../utils/logger.js';
 import { parsePrefixCommand } from '../utils/prefixParser.js';
 import { supportsPrefixExecution, executePrefixCommand, resolvePrefixAccessKey } from '../utils/messageAdapter.js';
@@ -42,13 +47,15 @@ const SUGGESTION_TIMEZONE = 'Asia/Riyadh';
 const REQUIRED_ROLE_ID = '1414751141706731691';
 const TARGET_VOICE_CHANNEL_ID = '1391735874924052560';
 
-// تقييد ردود (خط / تفضل) برتبة وروم محددين
-const RESTRICTED_REPLY_ROLE_ID = '1391735874924052560';
-const RESTRICTED_REPLY_CHANNEL_ID = '1408480160377737319';
-
-// إعدادات عداد الأعضاء والدخول الصوتي (تُستدعى من حدث ready / guildMemberAdd / guildMemberRemove)
+// ==========================================
+// إعدادات عداد الأعضاء + دخول البوت للروم الصوتي
+// ==========================================
 const MEMBER_COUNT_CHANNEL_ID = '1408480160377737319';
-const AUTO_VOICE_CHANNEL_ID = '1391735874924052560';
+const BOT_VOICE_CHANNEL_ID = '1391735874924052560';
+const MIN_RENAME_GAP = 5 * 60 * 1000; // ديسكورد يحدد تغيير اسم الروم (مرتين كل 10 دقائق)
+
+// الأوامر التي ترد عليها للإدارة فقط
+const STAFF_ONLY_REPLIES = new Set(['خط', 'تفضل']);
 
 const TAFADDAL_REPLY = `> **السلام عليڪم**
 > **هـنـا طـاقـم عمـل**
@@ -110,16 +117,144 @@ async function runMigrateCommand(message) {
   return migrateHandler ? migrateHandler(message) : false;
 }
 
-let lastMemberRenameAt = 0;
-let pendingMemberRenameTimer = null;
+// ==========================================
+// عداد الأعضاء + الروم الصوتي (يشتغل مرة واحدة فقط)
+// ==========================================
+let serverTasksStarted = false;
+let lastCounterUpdate = 0;
+let counterTimer = null;
 
-export async function syncMemberCountChannel(guild, channelId = MEMBER_COUNT_CHANNEL_ID) {
-  if (!guild || !channelId) return;
+async function updateMemberCount(client) {
   try {
-    const channel = await guild.channels.fetch(channelId).catch(() => null);
+    const channel = await client.channels.fetch(MEMBER_COUNT_CHANNEL_ID);
     if (!channel) return;
 
-    const targetName = `Members: ${guild.memberCount}`; if (channel.name === targetName) return;  const cooldownMs = 5 * 60 * 1000; const elapsed = Date.now() - lastMemberRenameAt; if (elapsed < cooldownMs) { if (!pendingMemberRenameTimer) { pendingMemberRenameTimer = setTimeout(() => { pendingMemberRenameTimer = null; syncMemberCountChannel(guild, channelId); }, cooldownMs - elapsed); } return; }  lastMemberRenameAt = Date.now(); await channel.setName(targetName); } catch (error) { logger.error('Error syncing member count channel:', error); } }  export function connectBotToVoice(guild, channelId = AUTO_VOICE_CHANNEL_ID) { if (!guild \vert{}\vert{} !channelId) return; try { const channel = guild.channels.cache.get(channelId); if (!channel \vert{}\vert{} channel.type !== ChannelType.GuildVoice) return;  const existing = getVoiceConnection(guild.id); if (existing && existing.joinConfig.channelId === channel.id) return;  joinVoiceChannel({ channelId: channel.id, guildId: guild.id, adapterCreator: guild.voiceAdapterCreator, selfDeaf: true, selfMute: false, }); } catch (error) { logger.error('Error connecting bot to voice channel:', error); } }  export default { name: Events.MessageCreate, async execute(message, client) { try { if (message.author.bot \vert{}\vert{} !message.guild) return;  // نقل الصور بين الرومات: نقل  (أو: نقل #القديم #الجديد) if (await runMigrateCommand(message)) return;  if (message.channel.id === SUGGESTION_CHANNEL_ID) { await handleSuggestion(message); return; }  if (OFFERS_CHANNEL_IDS.has(message.channel.id)) { await handleOffer(message); return; }  if (await handleEmbedCommand(message)) return;  handleAutoResponse(message);  const handledStaffCommand = await handleStaffDirectCommands(message); if (handledStaffCommand) return;  await handlePrefixCommand(message, client); } catch (error) { logger.error('Error in messageCreate event:', error); } }, };  function hasRoleOrHigher(member, guild, roleId) { if (!member \vert{}\vert{} !guild) return false; if (member.id === guild.ownerId \vert{}\vert{} member.permissions.has(PermissionsBitField.Flags.Administrator)) { return true; }  const targetRole = guild.roles.cache.get(roleId); if (!targetRole) { return member.roles.cache.has(roleId); }  return member.roles.highest.position >= targetRole.position; }  function hasRequiredRoleOrHigher(member, guild) { return hasRoleOrHigher(member, guild, REQUIRED_ROLE_ID); }  function canUseRestrictedReplies(message) { if (message.channel.id !== RESTRICTED_REPLY_CHANNEL_ID) return false; return hasRoleOrHigher(message.member, message.guild, RESTRICTED_REPLY_ROLE_ID); }  async function handleStaffDirectCommands(message) { try { const content = message.content.trim(); if (!content) return false;  const parts = content.split(/\s+/); const cmd = parts[0].toLowerCase();  const staffCommands = new Set(['تف', 'مسح', 'رول', 'سكت', 'سحب']); if (!staffCommands.has(cmd)) return false;  if (!hasRequiredRoleOrHigher(message.member, message.guild)) { await message.reply({ content: `❌ هذا الأمر متاح فقط لأصحاب رتبة <@&${REQUIRED_ROLE_ID}> وما فوقها.`,
+    const name = `Members: ${channel.guild.memberCount}`;
+    if (channel.name === name) return;
+
+    await channel.setName(name, 'تحديث عدد الأعضاء');
+    lastCounterUpdate = Date.now();
+  } catch (error) {
+    logger.error('updateMemberCount failed:', error);
+  }
+}
+
+function scheduleCounterUpdate(client) {
+  if (counterTimer) return;
+  const wait = Math.max(0, MIN_RENAME_GAP - (Date.now() - lastCounterUpdate));
+  counterTimer = setTimeout(async () => {
+    counterTimer = null;
+    await updateMemberCount(client);
+  }, wait);
+}
+
+async function joinBotVoice(client) {
+  try {
+    const channel = await client.channels.fetch(BOT_VOICE_CHANNEL_ID);
+    if (!channel?.isVoiceBased()) return;
+
+    if (getVoiceConnection(channel.guild.id)) return;
+
+    const connection = joinVoiceChannel({
+      channelId: channel.id,
+      guildId: channel.guild.id,
+      adapterCreator: channel.guild.voiceAdapterCreator,
+      selfDeaf: true,
+    });
+
+    // لو انقطع البوت أو انسحب، يرجع تلقائياً
+    connection.on(VoiceConnectionStatus.Disconnected, async () => {
+      try {
+        await Promise.race([
+          entersState(connection, VoiceConnectionStatus.Signalling, 5000),
+          entersState(connection, VoiceConnectionStatus.Connecting, 5000),
+        ]);
+      } catch {
+        connection.destroy();
+        setTimeout(() => joinBotVoice(client), 5000);
+      }
+    });
+  } catch (error) {
+    logger.error('joinBotVoice failed:', error);
+  }
+}
+
+function startServerTasks(client) {
+  if (serverTasksStarted) return;
+  serverTasksStarted = true;
+
+  updateMemberCount(client);
+  setInterval(() => updateMemberCount(client), 10 * 60 * 1000);
+
+  client.on(Events.GuildMemberAdd, () => scheduleCounterUpdate(client));
+  client.on(Events.GuildMemberRemove, () => scheduleCounterUpdate(client));
+
+  joinBotVoice(client);
+}
+
+export default {
+  name: Events.MessageCreate,
+  async execute(message, client) {
+    try {
+      startServerTasks(client);
+
+      if (message.author.bot || !message.guild) return;
+
+      // نقل الصور بين الرومات: نقل  (أو: نقل #القديم #الجديد)
+      if (await runMigrateCommand(message)) return;
+
+      if (message.channel.id === SUGGESTION_CHANNEL_ID) {
+        await handleSuggestion(message);
+        return;
+      }
+
+      if (OFFERS_CHANNEL_IDS.has(message.channel.id)) {
+        await handleOffer(message);
+        return;
+      }
+
+      if (await handleEmbedCommand(message)) return;
+
+      handleAutoResponse(message);
+
+      const handledStaffCommand = await handleStaffDirectCommands(message);
+      if (handledStaffCommand) return;
+
+      await handlePrefixCommand(message, client);
+    } catch (error) {
+      logger.error('Error in messageCreate event:', error);
+    }
+  },
+};
+
+function hasRequiredRoleOrHigher(member, guild) {
+  if (!member || !guild) return false;
+  if (member.id === guild.ownerId || member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+    return true;
+  }
+
+  const requiredRole = guild.roles.cache.get(REQUIRED_ROLE_ID);
+  if (!requiredRole) {
+    return member.roles.cache.has(REQUIRED_ROLE_ID);
+  }
+
+  return member.roles.highest.position >= requiredRole.position;
+}
+
+async function handleStaffDirectCommands(message) {
+  try {
+    const content = message.content.trim();
+    if (!content) return false;
+
+    const parts = content.split(/\s+/);
+    const cmd = parts[0].toLowerCase();
+
+    const staffCommands = new Set(['تف', 'مسح', 'رول', 'سكت', 'سحب']);
+    if (!staffCommands.has(cmd)) return false;
+
+    if (!hasRequiredRoleOrHigher(message.member, message.guild)) {
+      await message.reply({
+        content: `❌ هذا الأمر متاح فقط لأصحاب رتبة <@&${REQUIRED_ROLE_ID}> وما فوقها.`,
         allowedMentions: { parse: [] },
       }).catch(() => {});
       return true;
@@ -138,7 +273,7 @@ export async function syncMemberCountChannel(guild, channelId = MEMBER_COUNT_CHA
       }
 
       const reason = parts.slice(2).join(' ').trim() || 'لم يتم تحديد سبب';
-      await targetMember.ban({ reason: `${reason} \vert{} بواسطة ${message.author.tag}` });
+      await targetMember.ban({ reason: `${reason} | بواسطة ${message.author.tag}` });
       await message.reply(`✅ تم حظر **${targetMember.user.tag}** بنجاح.\n**السبب:** ${reason}`).catch(() => {});
       return true;
     }
@@ -255,8 +390,30 @@ export async function syncMemberCountChannel(guild, channelId = MEMBER_COUNT_CHA
       }
 
       const reason = parts.slice(reasonStartIndex).join(' ').trim() || 'لم يتم تحديد سبب';
-      await targetMember.timeout(durationMs, `${reason} \vert{} بواسطة ${message.author.tag}`);
-      await message.reply(`🔇 تم إعطاء **${targetMember.user.tag}** تايم أوت بنجاح.\n**السبب:** ${reason}`).catch(() => {}); return true; }  if (cmd === 'سحب') { const targetMember = message.mentions.members.first(); if (!targetMember) { await message.reply('❌ منشن العضو الذي تريد سحبه، مثال: `سحب @عضو`').catch(() => {}); return true; }  if (!targetMember.voice?.channel) { await message.reply('❌ العضو المذكور غير متواجد في أي روم صوتي حالياً.').catch(() => {}); return true; }  const voiceChannel = message.guild.channels.cache.get(TARGET_VOICE_CHANNEL_ID); if (!voiceChannel) { await message.reply('❌ الروم الصوتي المحدد غير موجود في السيرفر.').catch(() => {}); return true; }  await targetMember.voice.setChannel(voiceChannel, `سحب بواسطة ${message.author.tag}`);
+      await targetMember.timeout(durationMs, `${reason} | بواسطة ${message.author.tag}`);
+      await message.reply(`🔇 تم إعطاء **${targetMember.user.tag}** تايم أوت بنجاح.\n**السبب:** ${reason}`).catch(() => {});
+      return true;
+    }
+
+    if (cmd === 'سحب') {
+      const targetMember = message.mentions.members.first();
+      if (!targetMember) {
+        await message.reply('❌ منشن العضو الذي تريد سحبه، مثال: `سحب @عضو`').catch(() => {});
+        return true;
+      }
+
+      if (!targetMember.voice?.channel) {
+        await message.reply('❌ العضو المذكور غير متواجد في أي روم صوتي حالياً.').catch(() => {});
+        return true;
+      }
+
+      const voiceChannel = message.guild.channels.cache.get(TARGET_VOICE_CHANNEL_ID);
+      if (!voiceChannel) {
+        await message.reply('❌ الروم الصوتي المحدد غير موجود في السيرفر.').catch(() => {});
+        return true;
+      }
+
+      await targetMember.voice.setChannel(voiceChannel, `سحب بواسطة ${message.author.tag}`);
       await message.reply(`🔊 تم سحب **${targetMember.user.tag}** إلى <#${TARGET_VOICE_CHANNEL_ID}> بنجاح.`).catch(() => {});
       return true;
     }
@@ -369,21 +526,56 @@ async function handleEmbedCommand(message) {
   return true;
 }
 
+// أمر: Come in, my friend  -> البوت يدخل الروم الصوتي الذي أنت فيه (للإدارة فقط)
+async function handleJoinVoice(message) {
+  const voiceChannel = message.member?.voice?.channel;
+
+  if (!voiceChannel) {
+    await message.reply('❌ لازم تكون داخل روم صوتي أول.').catch(() => {});
+    return;
+  }
+
+  const me = message.guild.members.me;
+  const perms = voiceChannel.permissionsFor(me);
+  if (!perms?.has(['Connect', 'Speak'])) {
+    await message.reply('❌ ما عندي صلاحية الدخول لهذا الروم.').catch(() => {});
+    return;
+  }
+
+  try {
+    const connection = joinVoiceChannel({
+      channelId: voiceChannel.id,
+      guildId: message.guild.id,
+      adapterCreator: message.guild.voiceAdapterCreator,
+      selfDeaf: true,
+    });
+
+    await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
+    await message.reply(`✅ دخلت **${voiceChannel.name}**`).catch(() => {});
+  } catch (error) {
+    logger.error('join voice failed:', error);
+    await message.reply('❌ ما قدرت أدخل الروم.').catch(() => {});
+  }
+}
+
 function handleAutoResponse(message) {
   try {
     const content = message.content.trim().toLowerCase();
+
+    // "خط" و "تفضل": فقط للرتبة الإدارية وما فوقها
+    if (STAFF_ONLY_REPLIES.has(content) && !hasRequiredRoleOrHigher(message.member, message.guild)) {
+      return;
+    }
 
     if (content === 'ip') {
       message.reply('144.217.62.159:7777').catch(() => {});
     } else if (content === 'fayt') {
       message.reply('pr.sampdroid.app:7777').catch(() => {});
     } else if (content === 'خط') {
-      if (!canUseRestrictedReplies(message)) return;
-      message.reply(DIVIDER_LINE_GIF).catch(() => {});
+      message.reply('https://cdn.discordapp.com/attachments/1391737614926614588/1555914383253708850/standard-1.gif?backend=b2&ex=6ac2ea70&is=6ac198f0&hm=15533f388cc6ffddc683615e6f416376bd0bd16b83a7ec36e905c0037bc320d7&').catch(() => {});
     } else if (content === 'رابط') {
       message.reply('𝐃𝐙  𝐓𝐎𝐏  | 𝐌𝐎𝐃𝐒  2𝐊\nhttps://discord.gg/CdGddfWQZq').catch(() => {});
     } else if (content === 'تفضل') {
-      if (!canUseRestrictedReplies(message)) return;
       message.reply(TAFADDAL_REPLY).catch(() => {});
     } else if (content === 'شعار' || content === 'شعهار') {
       message.reply(CLAN_TAG_REPLY).catch(() => {});
@@ -391,6 +583,10 @@ function handleAutoResponse(message) {
       message.reply(TAQDIM_REPLY).catch(() => {});
     } else if (content === 'اعلان' || content === 'إعلان') {
       message.reply(IALAN_REPLY).catch(() => {});
+    } else if (content === 'come in, my friend') {
+      if (hasRequiredRoleOrHigher(message.member, message.guild)) {
+        handleJoinVoice(message);
+      }
     }
   } catch (error) {
     logger.error('Error handling auto response:', error);
@@ -431,4 +627,60 @@ async function handlePrefixCommand(message, client) {
 
     if (!isCommandCategoryEnabled(command.category)) {
       await message.channel.send({
-        embeds
+        embeds: [createEmbed({
+          title: 'Feature Disabled',
+          description: getBotMessage('commandDisabled'),
+          color: 'error',
+        })],
+      }).catch(() => {});
+      return;
+    }
+
+    const restriction = getPrefixRestriction(command, args, resolveSubcommandAlias);
+    if (!supportsPrefixExecution(command) || restriction.blocked) {
+      if (restriction.blocked && restriction.reason) {
+        const embed = createEmbed({
+          title: 'Slash Command Only',
+          description: `${restriction.reason}\nUse \`/${resolvedCommandName}\` instead.`,
+          color: 'info',
+        });
+        await message.channel.send({ embeds: [embed] }).catch(() => {});
+      }
+      return;
+    }
+
+    if (!(await isCommandEnabled(client, message.guild.id, resolvePrefixAccessKey(command.data, args), command.category))) {
+      const embed = createEmbed({
+        title: 'Command Disabled',
+        description: 'This command has been disabled for this server.',
+        color: 'error',
+      });
+      await message.channel.send({ embeds: [embed] }).catch(() => {});
+      return;
+    }
+
+    const mockInteractionForProtection = {
+      guildId: message.guild.id,
+      user: message.author,
+    };
+    const abuseProtection = await enforceAbuseProtection(
+      mockInteractionForProtection,
+      command,
+      resolvedCommandName,
+    );
+    if (!abuseProtection.allowed) {
+      const formattedCooldown = formatCooldownDuration(abuseProtection.remainingMs);
+      const embed = createEmbed({
+        title: 'Command Cooldown',
+        description: `This command is on cooldown. Please wait ${formattedCooldown} before trying again.`,
+        color: 'error',
+      });
+      await message.channel.send({ embeds: [embed] }).catch(() => {});
+      return;
+    }
+
+    await executePrefixCommand(command, message, args, client, prefix, guildConfig);
+  } catch (error) {
+    logger.error('Error handling prefix command:', error);
+  }
+}
