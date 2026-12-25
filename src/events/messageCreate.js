@@ -9,7 +9,7 @@ import { getCommandPrefix, getBotMessage, isBotOwner, isCommandCategoryEnabled, 
 import { enforceAbuseProtection, formatCooldownDuration } from '../utils/abuseProtection.js';
 import { createEmbed } from '../utils/embeds.js';
 import { isCommandEnabled } from '../services/commandAccessService.js';
-import { buildVoteRow } from '../utils/suggestionVotes.js';
+import { buildVoteRow, enableEmojiFallback } from '../utils/suggestionVotes.js';
 
 // ==========================================
 // إعدادات نظام الاقتراحات
@@ -167,6 +167,7 @@ async function joinBotVoice(client) {
     if (!channel?.isVoiceBased()) return;
 
     if (getVoiceConnection(channel.guild.id)) return;
+    if (client.riffy?.players?.get(channel.guild.id)) return; // الموسيقى تدير الصوت الآن
 
     const connection = joinVoiceChannel({
       channelId: channel.id,
@@ -184,6 +185,7 @@ async function joinBotVoice(client) {
         ]);
       } catch {
         connection.destroy();
+        if (client.riffy?.players?.get(channel.guild.id)) return; // الموسيقى تدير الصوت الآن
         setTimeout(() => joinBotVoice(client), 5000);
       }
     });
@@ -212,6 +214,7 @@ function startServerTasks(client) {
       const channel = await client.channels.fetch(BOT_VOICE_CHANNEL_ID).catch(() => null);
       if (!channel) return;
       const conn = voice.getVoiceConnection(channel.guild.id);
+      if (client.riffy?.players?.get(channel.guild.id)) return; // الموسيقى تدير الصوت الآن
       if (!conn || conn.state.status === voice.VoiceConnectionStatus.Destroyed) {
         await joinBotVoice(client);
       }
@@ -510,11 +513,22 @@ async function handleSuggestion(message) {
       embed.setThumbnail(avatar);
     }
 
-    await message.channel.send({
-      embeds: [embed],
-      components: [buildVoteRow(0, 0)],
-      files,
-    });
+    try {
+      await message.channel.send({
+        embeds: [embed],
+        components: [buildVoteRow(0, 0)],
+        files,
+      });
+    } catch (sendError) {
+      // غالباً الإيموجي المخصص غير موجود أو البوت ما يشوفه: نعيد المحاولة بإيموجي عادي
+      logger.error('Suggestion send failed, retrying with default emojis:', sendError);
+      enableEmojiFallback();
+      await message.channel.send({
+        embeds: [embed],
+        components: [buildVoteRow(0, 0)],
+        files,
+      });
+    }
     await message.delete().catch(() => {});
   } catch (error) {
     logger.error('Error handling suggestion:', error);
