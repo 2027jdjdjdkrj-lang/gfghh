@@ -10,7 +10,6 @@ import { enforceAbuseProtection, formatCooldownDuration } from '../utils/abusePr
 import { createEmbed } from '../utils/embeds.js';
 import { isCommandEnabled } from '../services/commandAccessService.js';
 import { buildVoteRow, enableEmojiFallback } from '../utils/suggestionVotes.js';
-import { joinStayChannel } from '../utils/voiceKeeper.js';
 
 const SUGGESTION_CHANNEL_ID = '1437792846907183165';
 
@@ -33,7 +32,6 @@ const MOD = START_EMOJI_FULL;
 const SUGGESTION_TIMEZONE = 'Asia/Riyadh';
 
 const STAFF_ROLE_ID = '1414751141706731691';
-const PULL_VOICE_CHANNEL_ID = '1391735874924052560';
 
 const MAX_CLEAR = 1000;
 const MAX_CLEAR_PAGES = 30;
@@ -45,16 +43,12 @@ const WORDS = {
   clear: ['مسح'],
   role: ['رول'],
   timeout: ['سكت', 'ميوت'],
-  pull: ['سحب'],
-  join: ['ادخل'],
 };
 
 export default {
   name: Events.MessageCreate,
   async execute(message, client) {
     try {
-      console.log('[MSG]', message.guild?.id, message.channel?.id, message.author?.id, message.content);
-
       if (message.author.bot || !message.guild) return;
 
       if (message.channel.id === SUGGESTION_CHANNEL_ID) {
@@ -309,28 +303,7 @@ async function cmdTimeout(message, args) {
   return say(message, `**تم إسكات <@${target.id}> لمدة ${formatDuration(ms)}**`);
 }
 
-async function cmdPull(message) {
-  const target = await getTarget(message);
-  if (!target) return false;
-
-  const channel =
-    message.guild.channels.cache.get(PULL_VOICE_CHANNEL_ID) ||
-    (await message.guild.channels.fetch(PULL_VOICE_CHANNEL_ID).catch(() => null));
-
-  if (!channel) return say(message, '**ما لقيت الروم الصوتي**');
-  if (!target.voice.channel) return say(message, '**العضو مو داخل روم صوتي**');
-
-  await target.voice.setChannel(channel, `Pulled by ${message.author.tag}`);
-  return say(message, `**تم سحب <@${target.id}> إلى <#${channel.id}>**`);
-}
-
-async function cmdJoin(message, args) {
-  if (args.length > 0) return false;
-  const ok = await joinStayChannel(message.client, true);
-  return say(message, ok ? '**تم دخول الروم الصوتي**' : '**ما قدرت أدخل الروم الصوتي**');
-}
-
-const HANDLERS = { ban: cmdBan, clear: cmdClear, role: cmdRole, timeout: cmdTimeout, pull: cmdPull, join: cmdJoin };
+const HANDLERS = { ban: cmdBan, clear: cmdClear, role: cmdRole, timeout: cmdTimeout };
 const LOOKUP = new Map();
 for (const [name, words] of Object.entries(WORDS)) {
   for (const w of words) LOOKUP.set(w, HANDLERS[name]);
