@@ -1,5 +1,4 @@
-
-   import {
+import {
   Events,
   EmbedBuilder,
   ActionRowBuilder,
@@ -47,28 +46,6 @@ const SUG_MESSAGES = {
   },
 };
 
-async function handleSuggestionVote(interaction) {
-  try {
-    const type = interaction.customId === 'sug_up' ? 'up' : 'down';
-    const result = toggleVote(interaction.message.id, interaction.user.id, type);
-
-    await interaction.update({ components: [buildVoteRow(result.up, result.down)] });
-
-    await interaction.followUp({
-      content: SUG_MESSAGES[type][result.action],
-      flags: MessageFlags.Ephemeral,
-    });
-  } catch (error) {
-    logger.error('Error handling suggestion vote:', error);
-    if (!interaction.replied && !interaction.deferred) {
-      await interaction.reply({
-        content: '❌ تعذر تسجيل التصويت.',
-        flags: MessageFlags.Ephemeral,
-      }).catch(() => {});
-    }
-  }
-}
-
 // ==========================================
 // إعدادات أزرار نظام العروض (Offers System)
 // ==========================================
@@ -98,8 +75,20 @@ function withTraceContext(context = {}, traceContext = {}) {
     guildId: context.guildId || traceContext.guildId,
     userId: context.userId || traceContext.userId,
     command: context.commandName || traceContext.command,
-    ...context
+    ...context,
   };
+}
+
+async function safeReplyOrFollowUp(interaction, payload) {
+  try {
+    if (interaction.replied || interaction.deferred) {
+      return await interaction.followUp({ ...payload, flags: MessageFlags.Ephemeral });
+    }
+    return await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+  } catch (error) {
+    logger.warn('Failed to send interaction feedback:', error?.message || error);
+    return null;
+  }
 }
 
 async function ensureFallbackReply(interaction, content = '❌ حدث خطأ أثناء تنفيذ التفاعل.') {
@@ -111,12 +100,29 @@ async function ensureFallbackReply(interaction, content = '❌ حدث خطأ أ�
   }).catch(() => {});
 }
 
+async function handleSuggestionVote(interaction) {
+  try {
+    const type = interaction.customId === 'sug_up' ? 'up' : 'down';
+    const result = toggleVote(interaction.message.id, interaction.user.id, type);
+
+    await interaction.update({ components: [buildVoteRow(result.up, result.down)] });
+
+    await interaction.followUp({
+      content: SUG_MESSAGES[type][result.action],
+      flags: MessageFlags.Ephemeral,
+    });
+  } catch (error) {
+    logger.error('Error handling suggestion vote:', error);
+    await safeReplyOrFollowUp(interaction, { content: '❌ تعذر تسجيل التصويت.' });
+  }
+}
+
 async function handleOfferButtons(interaction) {
   const [action, ownerId, dividerId] = interaction.customId.split(':');
 
   if (action === 'offer_info') {
     const member = await interaction.guild?.members.fetch(ownerId).catch(() => null);
-    const user = member?.user || await interaction.client.users.fetch(ownerId).catch(() => null);
+    const user = member?.user || (await interaction.client.users.fetch(ownerId).catch(() => null));
 
     const createdAt = user?.createdAt || new Date();
     const ageDays = Math.max(0, Math.floor((Date.now() - createdAt.getTime()) / (1000 * 60 * 60 * 24)));
@@ -124,9 +130,9 @@ async function handleOfferButtons(interaction) {
 
     const rolesList = member
       ? member.roles.cache
-          .filter(r => r.id !== interaction.guild.id)
+          .filter((r) => r.id !== interaction.guild.id)
           .sort((a, b) => b.position - a.position)
-          .map(r => r.name)
+          .map((r) => r.name)
           .join(' . ') || 'None'
       : 'None';
 
@@ -170,14 +176,14 @@ async function handleOfferButtons(interaction) {
       return true;
     }
 
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {});
     await interaction.message.delete().catch(() => {});
     if (dividerId) {
       await interaction.channel?.messages.delete(dividerId).catch(() => {});
     }
-    await interaction.reply({
+    await interaction.editReply({
       content: `${OFFER_DELETE_EMOJI} Offer deleted successfully.`,
-      flags: MessageFlags.Ephemeral,
-    });
+    }).catch(() => {});
     return true;
   }
 
@@ -187,16 +193,6 @@ async function handleOfferButtons(interaction) {
 export default {
   name: Events.InteractionCreate,
   async execute(interaction, client) {
-    // أزرار نظام الاقتراحات
-    if (interaction.isButton() && (interaction.customId === 'sug_up' || interaction.customId === 'sug_down')) {
-      return handleSuggestionVote(interaction);
-    }
-
-    // نظام الفيدباك (أزرار + نماذج)
-    if (isFeedbackInteraction(interaction)) {
-      return handleFeedbackInteraction(interaction);
-    }
-
     const interactionTraceContext = createInteractionTraceContext(interaction);
     interaction.traceContext = interactionTraceContext;
     interaction.traceId = interactionTraceContext.traceId;
@@ -206,6 +202,16 @@ export default {
         InteractionHelper.patchInteractionResponses(interaction);
         ResponseCoordinator.attach(interaction);
 
+        // أزرار نظام الاقتراحات
+        if (interaction.isButton() && (interaction.customId === 'sug_up' || interaction.customId === 'sug_down')) {
+          return handleSuggestionVote(interaction);
+        }
+
+        // نظام الفيدباك (أزرار + نماذج)
+        if (isFeedbackInteraction(interaction)) {
+          return handleFeedbackInteraction(interaction);
+        }
+
         if (interaction.isChatInputCommand()) {
           try {
             logger.info(`Command executed: /${interaction.commandName} by ${interaction.user.tag}`, {
@@ -213,12 +219,12 @@ export default {
               traceId: interactionTraceContext.traceId,
               guildId: interaction.guildId,
               userId: interaction.user?.id,
-              command: interaction.commandName
+              command: interaction.commandName,
             });
 
             validateChatInputPayloadOrThrow(interaction, withTraceContext({
               type: 'command_input_validation',
-              commandName: interaction.commandName
+              commandName: interaction.commandName,
             }, interactionTraceContext));
 
             const command = client.commands.get(interaction.commandName);
@@ -228,7 +234,7 @@ export default {
                 `No command matching ${interaction.commandName} was found.`,
                 ErrorTypes.CONFIGURATION,
                 'Sorry, that command does not exist.',
-                withTraceContext({ commandName: interaction.commandName }, interactionTraceContext)
+                withTraceContext({ commandName: interaction.commandName }, interactionTraceContext),
               );
             }
 
@@ -237,7 +243,7 @@ export default {
                 'Bot is in maintenance mode',
                 ErrorTypes.CONFIGURATION,
                 getBotMessage('maintenanceMode'),
-                withTraceContext({ commandName: interaction.commandName }, interactionTraceContext)
+                withTraceContext({ commandName: interaction.commandName }, interactionTraceContext),
               );
             }
 
@@ -246,7 +252,7 @@ export default {
                 `Feature disabled for category ${command.category}`,
                 ErrorTypes.CONFIGURATION,
                 getBotMessage('commandDisabled'),
-                withTraceContext({ commandName: interaction.commandName, category: command.category }, interactionTraceContext)
+                withTraceContext({ commandName: interaction.commandName, category: command.category }, interactionTraceContext),
               );
             }
 
@@ -261,7 +267,7 @@ export default {
                   `Default command cooldown active for ${interaction.commandName}`,
                   ErrorTypes.RATE_LIMIT,
                   getBotMessage('cooldownActive', { time: `${remainingSec}s` }),
-                  withTraceContext({ commandName: interaction.commandName, remainingSec }, interactionTraceContext)
+                  withTraceContext({ commandName: interaction.commandName, remainingSec }, interactionTraceContext),
                 );
               }
 
@@ -281,8 +287,8 @@ export default {
                   expected: true,
                   cooldownMs: abuseProtection.remainingMs,
                   cooldownWindowMs: abuseProtection.policy?.windowMs,
-                  cooldownMaxAttempts: abuseProtection.policy?.maxAttempts
-                }, interactionTraceContext)
+                  cooldownMaxAttempts: abuseProtection.policy?.maxAttempts,
+                }, interactionTraceContext),
               );
             }
 
@@ -295,7 +301,7 @@ export default {
                   `Command ${accessKey} is disabled in this guild`,
                   ErrorTypes.CONFIGURATION,
                   'This command has been disabled for this server.',
-                  withTraceContext({ commandName: accessKey, guildId: interaction.guild.id }, interactionTraceContext)
+                  withTraceContext({ commandName: accessKey, guildId: interaction.guild.id }, interactionTraceContext),
                 );
               }
             }
@@ -341,22 +347,22 @@ export default {
               const roles = await getApplicationRoles(client, interaction.guildId);
               const roleName = interaction.options.getString('application', false);
 
-              const filtered = roles.filter(role =>
+              const filtered = roles.filter((role) =>
                 role.enabled !== false &&
-                role.name.toLowerCase().startsWith(roleName?.toLowerCase() || '')
+                role.name.toLowerCase().startsWith(roleName?.toLowerCase() || ''),
               );
 
               await interaction.respond(
-                filtered.slice(0, 25).map(role => ({
+                filtered.slice(0, 25).map((role) => ({
                   name: `${role.name}${role.enabled === false ? ' (disabled)' : ''}`,
-                  value: role.name
-                }))
+                  value: role.name,
+                })),
               );
             } catch (error) {
               logger.error('Error handling autocomplete:', {
                 error: error.message,
                 guildId: interaction.guildId,
-                commandName: interaction.commandName
+                commandName: interaction.commandName,
               });
               await interaction.respond([]);
             }
@@ -366,21 +372,21 @@ export default {
               const roles = await getApplicationRoles(client, interaction.guildId);
               const appName = interaction.options.getString('application', false);
 
-              const filtered = roles.filter(role =>
-                role.name.toLowerCase().startsWith(appName?.toLowerCase() || '')
+              const filtered = roles.filter((role) =>
+                role.name.toLowerCase().startsWith(appName?.toLowerCase() || ''),
               );
 
               await interaction.respond(
-                filtered.slice(0, 25).map(role => ({
+                filtered.slice(0, 25).map((role) => ({
                   name: `${role.name}${role.enabled === false ? ' (disabled)' : ''}`,
-                  value: role.name
-                }))
+                  value: role.name,
+                })),
               );
             } catch (error) {
               logger.error('Error handling app-admin autocomplete:', {
                 error: error.message,
                 guildId: interaction.guildId,
-                commandName: interaction.commandName
+                commandName: interaction.commandName,
               });
               await interaction.respond([]);
             }
@@ -390,7 +396,7 @@ export default {
               const guildId = interaction.guildId;
               const guild = interaction.guild;
 
-              let panels = await getAllReactionRoleMessages(client, guildId);
+              const panels = await getAllReactionRoleMessages(client, guildId);
 
               if (!panels || panels.length === 0) {
                 await interaction.respond([]);
@@ -399,9 +405,7 @@ export default {
 
               const validPanels = [];
               for (const panel of panels) {
-                if (!panel.messageId || !panel.channelId) {
-                  continue;
-                }
+                if (!panel.messageId || !panel.channelId) continue;
 
                 const channel = guild.channels.cache.get(panel.channelId);
                 if (!channel) {
@@ -423,7 +427,7 @@ export default {
               }
 
               const choices = await Promise.all(
-                validPanels.slice(0, 25).map(async panel => {
+                validPanels.slice(0, 25).map(async (panel) => {
                   try {
                     const channel = guild.channels.cache.get(panel.channelId);
                     if (!channel) return null;
@@ -436,21 +440,20 @@ export default {
 
                     return {
                       name: `${title} (${channelName})`.substring(0, 100),
-                      value: panel.messageId
+                      value: panel.messageId,
                     };
-                  } catch (e) {
+                  } catch {
                     return null;
                   }
-                })
+                }),
               );
 
-              const validChoices = choices.filter(c => c !== null);
-              await interaction.respond(validChoices);
+              await interaction.respond(choices.filter((c) => c !== null));
             } catch (error) {
               logger.error('Error handling reactroles autocomplete:', {
                 error: error.message,
                 guildId: interaction.guildId,
-                commandName: interaction.commandName
+                commandName: interaction.commandName,
               });
               await interaction.respond([]);
             }
@@ -466,7 +469,7 @@ export default {
               await handleInteractionError(interaction, error, withTraceContext({
                 type: 'button',
                 customId: interaction.customId,
-                handler: 'offers'
+                handler: 'offers',
               }, interactionTraceContext));
               await ensureFallbackReply(interaction, '❌ تعذر تنفيذ زر العرض.');
             }
@@ -486,7 +489,7 @@ export default {
                 await handleInteractionError(interaction, error, withTraceContext({
                   type: 'button',
                   customId: interaction.customId,
-                  handler: 'todo'
+                  handler: 'todo',
                 }, interactionTraceContext));
               }
             } else {
@@ -494,7 +497,7 @@ export default {
                 `No button handler found for ${buttonType}`,
                 ErrorTypes.CONFIGURATION,
                 'This button is not available.',
-                withTraceContext({ buttonType }, interactionTraceContext)
+                withTraceContext({ buttonType }, interactionTraceContext),
               );
             }
             return;
@@ -512,7 +515,7 @@ export default {
               `No button handler found for ${customId}`,
               ErrorTypes.CONFIGURATION,
               'This button is not available.',
-              withTraceContext({ customId }, interactionTraceContext)
+              withTraceContext({ customId }, interactionTraceContext),
             );
           }
 
@@ -522,7 +525,7 @@ export default {
             await handleInteractionError(interaction, error, withTraceContext({
               type: 'button',
               customId: interaction.customId,
-              handler: 'general'
+              handler: 'general',
             }, interactionTraceContext));
           }
         } else if (interaction.isStringSelectMenu()) {
@@ -538,7 +541,7 @@ export default {
               `No select menu handler found for ${customId}`,
               ErrorTypes.CONFIGURATION,
               'This select menu is not available.',
-              withTraceContext({ customId }, interactionTraceContext)
+              withTraceContext({ customId }, interactionTraceContext),
             );
           }
 
@@ -547,7 +550,7 @@ export default {
           } catch (error) {
             await handleInteractionError(interaction, error, withTraceContext({
               type: 'select_menu',
-              customId: interaction.customId
+              customId: interaction.customId,
             }, interactionTraceContext));
           }
         } else if (interaction.isModalSubmit()) {
@@ -558,22 +561,22 @@ export default {
               await handleInteractionError(interaction, error, withTraceContext({
                 type: 'modal',
                 customId: interaction.customId,
-                handler: 'application'
+                handler: 'application',
               }, interactionTraceContext));
             }
             return;
           }
 
           if (
-            interaction.customId.startsWith('app_review_')
-            || interaction.customId.startsWith('jtc_')
-            || interaction.customId.startsWith('config_wizard_modal:')
-            || interaction.customId.startsWith('log_dash_channel_modal:')
-            || interaction.customId.startsWith('log_dash_filter_modal:')
+            interaction.customId.startsWith('app_review_') ||
+            interaction.customId.startsWith('jtc_') ||
+            interaction.customId.startsWith('config_wizard_modal:') ||
+            interaction.customId.startsWith('log_dash_channel_modal:') ||
+            interaction.customId.startsWith('log_dash_filter_modal:')
           ) {
             logger.debug(`Skipping modal handler lookup for inline-awaited modal: ${interaction.customId}`, {
               event: 'interaction.modal.inline_skipped',
-              traceId: interactionTraceContext.traceId
+              traceId: interactionTraceContext.traceId,
             });
             return;
           }
@@ -582,15 +585,13 @@ export default {
           const modal = client.modals.get(customId);
 
           if (!modal) {
-            if (!interaction.customId.includes(':')) {
-              return;
-            }
+            if (!interaction.customId.includes(':')) return;
 
             throw createError(
               `No modal handler found for ${customId}`,
               ErrorTypes.CONFIGURATION,
               'This form is not available.',
-              withTraceContext({ customId }, interactionTraceContext)
+              withTraceContext({ customId }, interactionTraceContext),
             );
           }
 
@@ -600,7 +601,7 @@ export default {
             await handleInteractionError(interaction, error, withTraceContext({
               type: 'modal',
               customId: interaction.customId,
-              handler: 'general'
+              handler: 'general',
             }, interactionTraceContext));
           }
         }
@@ -612,7 +613,7 @@ export default {
           traceId: interactionTraceContext.traceId,
           interactionId: interaction.id,
           guildId: interaction.guildId,
-          userId: interaction.user?.id
+          userId: interaction.user?.id,
         });
 
         try {
@@ -620,19 +621,19 @@ export default {
             type: 'interaction',
             commandName: interaction.commandName,
             customId: interaction.customId,
-            source: 'interactionCreate.unhandled'
+            source: 'interactionCreate.unhandled',
           }, interactionTraceContext));
         } catch (replyError) {
           logger.error('Failed to send fallback error response:', {
             event: 'interaction.error_response_failed',
             errorCode: ErrorCodes.INTERACTION_RESPONSE_FAILED,
             error: replyError,
-            traceId: interactionTraceContext.traceId
+            traceId: interactionTraceContext.traceId,
           });
         }
 
         await ensureFallbackReply(interaction, '❌ تعذر إتمام التفاعل بسبب خطأ غير متوقع.');
       }
     });
-  }
+  },
 };
