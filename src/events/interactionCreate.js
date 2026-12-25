@@ -47,15 +47,13 @@ const SUG_MESSAGES = {
   },
 };
 
-async function handleSuggestionVote(interaction) {
+export async function handleSuggestionVote(interaction) {
   try {
     const type = interaction.customId === 'sug_up' ? 'up' : 'down';
     const result = toggleVote(interaction.message.id, interaction.user.id, type);
 
-    // تحديث العدادات على الأزرار
     await interaction.update({ components: [buildVoteRow(result.up, result.down)] });
 
-    // رسالة لا يراها إلا الشخص الذي صوّت
     await interaction.followUp({
       content: SUG_MESSAGES[type][result.action],
       flags: MessageFlags.Ephemeral,
@@ -70,15 +68,11 @@ async function handleSuggestionVote(interaction) {
 // ==========================================
 const OFFERS_ROLE_ID = '1436475409267949678';
 const ORDER_CHANNEL_URL = 'https://discord.com/channels/1343103634761715755/1398080880236302407';
-
-// لون عشوائي لكل عرض
 const randomColor = () => Math.floor(Math.random() * 0xffffff);
 
 const TICKET_BUTTON_EMOJI = '<:Gemini_Generated_Image_csza3lcsz:1495076546539684121>';
 const OFFER_INFO_EMOJI = '<:Gemini_Generated_Image_vzqcwfvzq:1495078839322280137>';
 const OFFER_DELETE_EMOJI = '<:Gemini_Generated_Image_csza3lcsz:1495076791302357123>';
-
-// الخط الفاصل: يقطع بين الرول والكتابة، وبين الكتابة والأزرار
 const OFFER_DIVIDER_LINE = '────────────────────────';
 
 const DIVIDER_LINE_GIF =
@@ -106,7 +100,7 @@ function withTraceContext(context = {}, traceContext = {}) {
     guildId: context.guildId || traceContext.guildId,
     userId: context.userId || traceContext.userId,
     command: context.commandName || traceContext.command,
-    ...context
+    ...context,
   };
 }
 
@@ -118,13 +112,12 @@ export async function handleOffer(message) {
     const safeText = rawText ? rawText.slice(0, 3400) : '—';
     const files = [];
 
-    // منشن الرول داخل الإمبد فقط، ثم خط، ثم الكتابة، ثم خط ثاني قبل الأزرار (ولون عشوائي)
     const embed = new EmbedBuilder()
       .setColor(randomColor())
       .setDescription(`<@&${OFFERS_ROLE_ID}>\n${OFFER_DIVIDER_LINE}\n${safeText}\n${OFFER_DIVIDER_LINE}`)
       .setTimestamp();
 
-    const image = message.attachments.find(a => a.contentType?.startsWith('image/'));
+    const image = message.attachments.find((a) => a.contentType?.startsWith('image/'));
     if (image) {
       const ext = (image.name?.split('.').pop() || 'png').toLowerCase();
       const fileName = `offer.${ext}`;
@@ -153,8 +146,6 @@ export async function handleOffer(message) {
         .setStyle(ButtonStyle.Danger),
     );
 
-    // نرسل المنشن مؤقتاً في الـ content عشان التنبيه يوصل لأعضاء الرول،
-    // وبعدها نحذفه من الرسالة (تحت) فيبقى المنشن داخل الإمبد فقط
     const offerMsg = await message.channel.send({
       content: `<@&${OFFERS_ROLE_ID}>`,
       embeds: [embed],
@@ -163,9 +154,7 @@ export async function handleOffer(message) {
       allowedMentions: { roles: [OFFERS_ROLE_ID] },
     });
 
-    const dividerMsg = await message.channel.send({
-      content: DIVIDER_LINE_GIF,
-    });
+    const dividerMsg = await message.channel.send({ content: DIVIDER_LINE_GIF });
 
     const updatedActionRow = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
@@ -192,7 +181,7 @@ async function handleOfferButtons(interaction) {
 
   if (action === 'offer_info') {
     const member = await interaction.guild?.members.fetch(ownerId).catch(() => null);
-    const user = member?.user || await interaction.client.users.fetch(ownerId).catch(() => null);
+    const user = member?.user || (await interaction.client.users.fetch(ownerId).catch(() => null));
 
     const createdAt = user?.createdAt || new Date();
     const ageDays = Math.max(0, Math.floor((Date.now() - createdAt.getTime()) / (1000 * 60 * 60 * 24)));
@@ -200,9 +189,9 @@ async function handleOfferButtons(interaction) {
 
     const rolesList = member
       ? member.roles.cache
-          .filter(r => r.id !== interaction.guild.id)
+          .filter((r) => r.id !== interaction.guild.id)
           .sort((a, b) => b.position - a.position)
-          .map(r => r.name)
+          .map((r) => r.name)
           .join(' . ') || 'None'
       : 'None';
 
@@ -225,11 +214,7 @@ async function handleOfferButtons(interaction) {
         .setURL(`https://discord.com/users/${ownerId}`),
     );
 
-    await interaction.reply({
-      embeds: [infoEmbed],
-      components: [profileRow],
-      flags: MessageFlags.Ephemeral,
-    });
+    await interaction.reply({ embeds: [infoEmbed], components: [profileRow], flags: MessageFlags.Ephemeral });
     return true;
   }
 
@@ -263,12 +248,10 @@ async function handleOfferButtons(interaction) {
 export default {
   name: Events.InteractionCreate,
   async execute(interaction, client) {
-    // أزرار نظام الاقتراحات (نعالجها أول شي قبل أي شي ثاني)
     if (interaction.isButton() && (interaction.customId === 'sug_up' || interaction.customId === 'sug_down')) {
       return handleSuggestionVote(interaction);
     }
 
-    // نظام الفيدباك (أزرار + نماذج)
     if (isFeedbackInteraction(interaction)) {
       return handleFeedbackInteraction(interaction);
     }
@@ -284,27 +267,18 @@ export default {
 
         if (interaction.isChatInputCommand()) {
           try {
-            logger.info(`Command executed: /${interaction.commandName} by ${interaction.user.tag}`, {
-              event: 'interaction.command.received',
-              traceId: interactionTraceContext.traceId,
-              guildId: interaction.guildId,
-              userId: interaction.user?.id,
-              command: interaction.commandName
-            });
-
             validateChatInputPayloadOrThrow(interaction, withTraceContext({
               type: 'command_input_validation',
-              commandName: interaction.commandName
+              commandName: interaction.commandName,
             }, interactionTraceContext));
 
             const command = client.commands.get(interaction.commandName);
-
             if (!command) {
               throw createError(
                 `No command matching ${interaction.commandName} was found.`,
                 ErrorTypes.CONFIGURATION,
                 'Sorry, that command does not exist.',
-                withTraceContext({ commandName: interaction.commandName }, interactionTraceContext)
+                withTraceContext({ commandName: interaction.commandName }, interactionTraceContext),
               );
             }
 
@@ -313,7 +287,7 @@ export default {
                 'Bot is in maintenance mode',
                 ErrorTypes.CONFIGURATION,
                 getBotMessage('maintenanceMode'),
-                withTraceContext({ commandName: interaction.commandName }, interactionTraceContext)
+                withTraceContext({ commandName: interaction.commandName }, interactionTraceContext),
               );
             }
 
@@ -322,7 +296,7 @@ export default {
                 `Feature disabled for category ${command.category}`,
                 ErrorTypes.CONFIGURATION,
                 getBotMessage('commandDisabled'),
-                withTraceContext({ commandName: interaction.commandName, category: command.category }, interactionTraceContext)
+                withTraceContext({ commandName: interaction.commandName, category: command.category }, interactionTraceContext),
               );
             }
 
@@ -337,7 +311,7 @@ export default {
                   `Default command cooldown active for ${interaction.commandName}`,
                   ErrorTypes.RATE_LIMIT,
                   getBotMessage('cooldownActive', { time: `${remainingSec}s` }),
-                  withTraceContext({ commandName: interaction.commandName, remainingSec }, interactionTraceContext)
+                  withTraceContext({ commandName: interaction.commandName, remainingSec }, interactionTraceContext),
                 );
               }
 
@@ -357,8 +331,8 @@ export default {
                   expected: true,
                   cooldownMs: abuseProtection.remainingMs,
                   cooldownWindowMs: abuseProtection.policy?.windowMs,
-                  cooldownMaxAttempts: abuseProtection.policy?.maxAttempts
-                }, interactionTraceContext)
+                  cooldownMaxAttempts: abuseProtection.policy?.maxAttempts,
+                }, interactionTraceContext),
               );
             }
 
@@ -371,7 +345,7 @@ export default {
                   `Command ${accessKey} is disabled in this guild`,
                   ErrorTypes.CONFIGURATION,
                   'This command has been disabled for this server.',
-                  withTraceContext({ commandName: accessKey, guildId: interaction.guild.id }, interactionTraceContext)
+                  withTraceContext({ commandName: accessKey, guildId: interaction.guild.id }, interactionTraceContext),
                 );
               }
             }
@@ -380,9 +354,7 @@ export default {
               source: 'interactionCreate',
               guildConfig,
             });
-            if (!permissionAllowed) {
-              return;
-            }
+            if (!permissionAllowed) return;
 
             await command.execute(interaction, guildConfig, client);
           } catch (error) {
@@ -397,151 +369,21 @@ export default {
           if (autocompleteCommand?.autocomplete) {
             try {
               await autocompleteCommand.autocomplete(interaction, client);
-            } catch (error) {
-              logger.error('Error handling command autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName,
-              });
+            } catch {
               await interaction.respond([]).catch(() => {});
             }
             return;
           }
-
-          const focusedOption = interaction.options.getFocused(true);
-
-          if (interaction.commandName === 'apply' && focusedOption.name === 'application') {
-            try {
-              const { getApplicationRoles } = await import('../utils/database.js');
-              const roles = await getApplicationRoles(client, interaction.guildId);
-              const roleName = interaction.options.getString('application', false);
-
-              const filtered = roles.filter(role =>
-                role.enabled !== false &&
-                role.name.toLowerCase().startsWith(roleName?.toLowerCase() || '')
-              );
-
-              await interaction.respond(
-                filtered.slice(0, 25).map(role => ({
-                  name: `${role.name}${role.enabled === false ? ' (disabled)' : ''}`,
-                  value: role.name
-                }))
-              );
-            } catch (error) {
-              logger.error('Error handling autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName
-              });
-              await interaction.respond([]);
-            }
-          } else if (interaction.commandName === 'app-admin' && focusedOption.name === 'application') {
-            try {
-              const { getApplicationRoles } = await import('../utils/database.js');
-              const roles = await getApplicationRoles(client, interaction.guildId);
-              const appName = interaction.options.getString('application', false);
-
-              const filtered = roles.filter(role =>
-                role.name.toLowerCase().startsWith(appName?.toLowerCase() || '')
-              );
-
-              await interaction.respond(
-                filtered.slice(0, 25).map(role => ({
-                  name: `${role.name}${role.enabled === false ? ' (disabled)' : ''}`,
-                  value: role.name
-                }))
-              );
-            } catch (error) {
-              logger.error('Error handling app-admin autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName
-              });
-              await interaction.respond([]);
-            }
-          } else if (interaction.commandName === 'reactroles' && focusedOption.name === 'panel') {
-            try {
-              const { getAllReactionRoleMessages, deleteReactionRoleMessage } = await import('../services/reactionRoleService.js');
-              const guildId = interaction.guildId;
-              const guild = interaction.guild;
-
-              let panels = await getAllReactionRoleMessages(client, guildId);
-
-              if (!panels || panels.length === 0) {
-                await interaction.respond([]);
-                return;
-              }
-
-              const validPanels = [];
-              for (const panel of panels) {
-                if (!panel.messageId || !panel.channelId) {
-                  continue;
-                }
-
-                const channel = guild.channels.cache.get(panel.channelId);
-                if (!channel) {
-                  await deleteReactionRoleMessage(client, guildId, panel.messageId).catch(() => {});
-                  continue;
-                }
-
-                const msg = await channel.messages.fetch(panel.messageId).catch(() => null);
-                if (!msg) {
-                  await deleteReactionRoleMessage(client, guildId, panel.messageId).catch(() => {});
-                  continue;
-                }
-                validPanels.push(panel);
-              }
-
-              if (validPanels.length === 0) {
-                await interaction.respond([]);
-                return;
-              }
-
-              const choices = await Promise.all(
-                validPanels.slice(0, 25).map(async panel => {
-                  try {
-                    const channel = guild.channels.cache.get(panel.channelId);
-                    if (!channel) return null;
-
-                    const msg = await channel.messages.fetch(panel.messageId).catch(() => null);
-                    if (!msg) return null;
-
-                    const title = msg?.embeds?.[0]?.title ?? 'Untitled Panel';
-                    const channelName = channel?.name ?? 'unknown';
-
-                    return {
-                      name: `${title} (${channelName})`.substring(0, 100),
-                      value: panel.messageId
-                    };
-                  } catch (e) {
-                    return null;
-                  }
-                })
-              );
-
-              const validChoices = choices.filter(c => c !== null);
-              await interaction.respond(validChoices);
-            } catch (error) {
-              logger.error('Error handling reactroles autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName
-              });
-              await interaction.respond([]);
-            }
-          }
+          await interaction.respond([]).catch(() => {});
         } else if (interaction.isButton()) {
-          if (
-            interaction.customId.startsWith('offer_info:') ||
-            interaction.customId.startsWith('offer_delete:')
-          ) {
+          if (interaction.customId.startsWith('offer_info:') || interaction.customId.startsWith('offer_delete:')) {
             try {
               await handleOfferButtons(interaction);
             } catch (error) {
               await handleInteractionError(interaction, error, withTraceContext({
                 type: 'button',
                 customId: interaction.customId,
-                handler: 'offers'
+                handler: 'offers',
               }, interactionTraceContext));
             }
             return;
@@ -552,132 +394,48 @@ export default {
             const buttonType = parts.slice(0, 3).join('_');
             const listId = parts[3];
             const button = client.buttons.get(buttonType);
-
             if (button) {
-              try {
-                await button.execute(interaction, client, [listId]);
-              } catch (error) {
-                await handleInteractionError(interaction, error, withTraceContext({
-                  type: 'button',
-                  customId: interaction.customId,
-                  handler: 'todo'
-                }, interactionTraceContext));
-              }
-            } else {
-              throw createError(
-                `No button handler found for ${buttonType}`,
-                ErrorTypes.CONFIGURATION,
-                'This button is not available.',
-                withTraceContext({ buttonType }, interactionTraceContext)
-              );
+              await button.execute(interaction, client, [listId]);
             }
             return;
           }
 
           const [customId, ...args] = interaction.customId.split(':');
           const button = client.buttons.get(customId);
-
           if (!button) {
-            if (!interaction.customId.includes(':') || isCollectorManagedComponent(customId)) {
-              return;
-            }
-
-            throw createError(
-              `No button handler found for ${customId}`,
-              ErrorTypes.CONFIGURATION,
-              'This button is not available.',
-              withTraceContext({ customId }, interactionTraceContext)
-            );
+            if (!interaction.customId.includes(':') || isCollectorManagedComponent(customId)) return;
+            throw createError(`No button handler found for ${customId}`, ErrorTypes.CONFIGURATION, 'This button is not available.');
           }
-
-          try {
-            await button.execute(interaction, client, args);
-          } catch (error) {
-            await handleInteractionError(interaction, error, withTraceContext({
-              type: 'button',
-              customId: interaction.customId,
-              handler: 'general'
-            }, interactionTraceContext));
-          }
+          await button.execute(interaction, client, args);
         } else if (interaction.isStringSelectMenu()) {
           const [customId, ...args] = interaction.customId.split(':');
           const selectMenu = client.selectMenus.get(customId);
-
           if (!selectMenu) {
-            if (!interaction.customId.includes(':') || isCollectorManagedComponent(customId)) {
-              return;
-            }
-
-            throw createError(
-              `No select menu handler found for ${customId}`,
-              ErrorTypes.CONFIGURATION,
-              'This select menu is not available.',
-              withTraceContext({ customId }, interactionTraceContext)
-            );
+            if (!interaction.customId.includes(':') || isCollectorManagedComponent(customId)) return;
+            throw createError(`No select menu handler found for ${customId}`, ErrorTypes.CONFIGURATION, 'This select menu is not available.');
           }
-
-          try {
-            await selectMenu.execute(interaction, client, args);
-          } catch (error) {
-            await handleInteractionError(interaction, error, withTraceContext({
-              type: 'select_menu',
-              customId: interaction.customId
-            }, interactionTraceContext));
-          }
+          await selectMenu.execute(interaction, client, args);
         } else if (interaction.isModalSubmit()) {
           if (interaction.customId.startsWith('app_modal_')) {
-            try {
-              await handleApplicationModal(interaction);
-            } catch (error) {
-              await handleInteractionError(interaction, error, withTraceContext({
-                type: 'modal',
-                customId: interaction.customId,
-                handler: 'application'
-              }, interactionTraceContext));
-            }
+            await handleApplicationModal(interaction);
             return;
           }
-
           if (
-            interaction.customId.startsWith('app_review_')
-            || interaction.customId.startsWith('jtc_')
-            || interaction.customId.startsWith('config_wizard_modal:')
-            || interaction.customId.startsWith('log_dash_channel_modal:')
-            || interaction.customId.startsWith('log_dash_filter_modal:')
+            interaction.customId.startsWith('app_review_') ||
+            interaction.customId.startsWith('jtc_') ||
+            interaction.customId.startsWith('config_wizard_modal:') ||
+            interaction.customId.startsWith('log_dash_channel_modal:') ||
+            interaction.customId.startsWith('log_dash_filter_modal:')
           ) {
-            logger.debug(`Skipping modal handler lookup for inline-awaited modal: ${interaction.customId}`, {
-              event: 'interaction.modal.inline_skipped',
-              traceId: interactionTraceContext.traceId
-            });
             return;
           }
-
           const [customId, ...args] = interaction.customId.split(':');
           const modal = client.modals.get(customId);
-
           if (!modal) {
-            if (!interaction.customId.includes(':')) {
-
-              return;
-            }
-
-            throw createError(
-              `No modal handler found for ${customId}`,
-              ErrorTypes.CONFIGURATION,
-              'This form is not available.',
-              withTraceContext({ customId }, interactionTraceContext)
-            );
+            if (!interaction.customId.includes(':')) return;
+            throw createError(`No modal handler found for ${customId}`, ErrorTypes.CONFIGURATION, 'This form is not available.');
           }
-
-          try {
-            await modal.execute(interaction, client, args);
-          } catch (error) {
-            await handleInteractionError(interaction, error, withTraceContext({
-              type: 'modal',
-              customId: interaction.customId,
-              handler: 'general'
-            }, interactionTraceContext));
-          }
+          await modal.execute(interaction, client, args);
         }
       } catch (error) {
         logger.error('Unhandled error in interactionCreate:', {
@@ -685,27 +443,8 @@ export default {
           errorCode: ErrorCodes.INTERACTION_UNHANDLED,
           error,
           traceId: interactionTraceContext.traceId,
-          interactionId: interaction.id,
-          guildId: interaction.guildId,
-          userId: interaction.user?.id
         });
-
-        try {
-          await handleInteractionError(interaction, error, withTraceContext({
-            type: 'interaction',
-            commandName: interaction.commandName,
-            customId: interaction.customId,
-            source: 'interactionCreate.unhandled'
-          }, interactionTraceContext));
-        } catch (replyError) {
-          logger.error('Failed to send fallback error response:', {
-            event: 'interaction.error_response_failed',
-            errorCode: ErrorCodes.INTERACTION_RESPONSE_FAILED,
-            error: replyError,
-            traceId: interactionTraceContext.traceId
-          });
-        }
       }
     });
-  }
+  },
 };
