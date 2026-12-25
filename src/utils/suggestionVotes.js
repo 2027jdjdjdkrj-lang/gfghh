@@ -41,12 +41,12 @@ export function buildVoteRow(up = 0, down = 0) {
     new ButtonBuilder()
       .setCustomId('sug_up')
       .setStyle(ButtonStyle.Secondary)
-      .setEmoji(useFallbackEmoji ? '👍' : { id: UP_EMOJI })
+      .setEmoji(useFallbackEmoji ? '1573676877745225859' : { id: UP_EMOJI })
       .setLabel(String(up)),
     new ButtonBuilder()
       .setCustomId('sug_down')
       .setStyle(ButtonStyle.Secondary)
-      .setEmoji(useFallbackEmoji ? '👎' : { id: DOWN_EMOJI })
+      .setEmoji(useFallbackEmoji ? '1573676851396612106' : { id: DOWN_EMOJI })
       .setLabel(String(down)),
   );
 }
