@@ -8,17 +8,32 @@ export const DOWN_EMOJI = '1573676851396612106';  // غلط
 
 const FILE = path.join(process.cwd(), 'data', 'suggestionVotes.json');
 
+// لو الإيموجي المخصص غير موجود أو البوت ما يشوفه، نستخدم إيموجي عادي بدله
+let useFallbackEmoji = false;
+export function enableEmojiFallback() {
+  useFallbackEmoji = true;
+}
+
+// نخزن الأصوات في الذاكرة أيضاً، فلو فشلت الكتابة على القرص يبقى التصويت شغال
+let cache = null;
+
 function load() {
+  if (cache) return cache;
   try {
-    return JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    cache = JSON.parse(fs.readFileSync(FILE, 'utf8'));
   } catch {
-    return {};
+    cache = {};
   }
+  return cache;
 }
 
 function save(data) {
-  fs.mkdirSync(path.dirname(FILE), { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(data));
+  try {
+    fs.mkdirSync(path.dirname(FILE), { recursive: true });
+    fs.writeFileSync(FILE, JSON.stringify(data));
+  } catch (error) {
+    console.error('suggestionVotes: failed to save votes to disk:', error.message);
+  }
 }
 
 export function buildVoteRow(up = 0, down = 0) {
@@ -26,12 +41,12 @@ export function buildVoteRow(up = 0, down = 0) {
     new ButtonBuilder()
       .setCustomId('sug_up')
       .setStyle(ButtonStyle.Secondary)
-      .setEmoji({ id: UP_EMOJI })
+      .setEmoji(useFallbackEmoji ? '1573676877745225859' : { id: UP_EMOJI })
       .setLabel(String(up)),
     new ButtonBuilder()
       .setCustomId('sug_down')
       .setStyle(ButtonStyle.Secondary)
-      .setEmoji({ id: DOWN_EMOJI })
+      .setEmoji(useFallbackEmoji ? '1573676851396612106' : { id: DOWN_EMOJI })
       .setLabel(String(down)),
   );
 }
