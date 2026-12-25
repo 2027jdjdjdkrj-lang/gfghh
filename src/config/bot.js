@@ -31,7 +31,7 @@ export const botConfig = {
   },
 
   // =========================
-  // APPLICATIONS & TICKET WORKFLOW (إعداداتك الخاصة)
+  // APPLICATIONS & TICKET WORKFLOW
   // =========================
   applications: {
     defaultQuestions: [
@@ -47,11 +47,8 @@ export const botConfig = {
     applicationCooldown: 24,
     deleteDeniedAfter: 7,
     deleteApprovedAfter: 30,
-    // الرتبة الإدارية المطلوبة
     managerRoles: ["1414751141706731691"],
-    // روم نتائج القبول والرفض
     resultsChannel: "1567239474482643044",
-    // كاتيجوري تكتات الإدارة
     categoryId: "1415584255177654296",
   },
 
@@ -143,31 +140,11 @@ export const botConfig = {
     defaultCategory: "1415584255177654296",
     supportRoles: ["1414751141706731691"],
     priorities: {
-      none: {
-        emoji: "⭕",
-        color: "#C62828",
-        label: "None",
-      },
-      low: {
-        emoji: "♦️",
-        color: "#E57373",
-        label: "Low",
-      },
-      medium: {
-        emoji: "🔺",
-        color: "#EF5350",
-        label: "Medium",
-      },
-      high: {
-        emoji: "🔴",
-        color: "#E53935",
-        label: "High",
-      },
-      urgent: {
-        emoji: "🚨",
-        color: "#B71C1C",
-        label: "Urgent",
-      },
+      none: { emoji: "⭕", color: "#C62828", label: "None" },
+      low: { emoji: "♦️", color: "#E57373", label: "Low" },
+      medium: { emoji: "🔺", color: "#EF5350", label: "Medium" },
+      high: { emoji: "🔴", color: "#E53935", label: "High" },
+      urgent: { emoji: "🚨", color: "#B71C1C", label: "Urgent" },
     },
     defaultPriority: "none",
     archiveCategory: null,
@@ -231,10 +208,8 @@ export const botConfig = {
   // WELCOME / GOODBYE MESSAGES
   // =========================
   welcome: {
-    defaultWelcomeMessage:
-      "Welcome {user} to {server}! We now have {memberCount} members!",
-    defaultGoodbyeMessage:
-      "{user} has left the server. We now have {memberCount} members.",
+    defaultWelcomeMessage: "Welcome {user} to {server}! We now have {memberCount} members!",
+    defaultGoodbyeMessage: "{user} has left the server. We now have {memberCount} members.",
     defaultWelcomeChannel: null,
     defaultGoodbyeChannel: null,
   },
@@ -267,14 +242,12 @@ export const botConfig = {
       bots: {
         name: "🤖 Bots",
         description: "Total bot accounts in the server",
-        getCount: (guild) =>
-          guild.members.cache.filter((m) => m.user.bot).size.toString(),
+        getCount: (guild) => guild.members.cache.filter((m) => m.user.bot).size.toString(),
       },
       members_only: {
         name: "👤 Humans",
         description: "Total human members (non-bots)",
-        getCount: (guild) =>
-          guild.members.cache.filter((m) => !m.user.bot).size.toString(),
+        getCount: (guild) => guild.members.cache.filter((m) => !m.user.bot).size.toString(),
       },
     },
   },
@@ -286,8 +259,7 @@ export const botConfig = {
     noPermission: "You do not have permission to use this command.",
     cooldownActive: "Please wait {time} before using this command again.",
     errorOccurred: "An error occurred while executing this command.",
-    missingPermissions:
-      "I am missing required permissions to perform this action.",
+    missingPermissions: "I am missing required permissions to perform this action.",
     commandDisabled: "This command has been disabled.",
     maintenanceMode: "The bot is currently in maintenance mode.",
   },
@@ -404,10 +376,7 @@ export function getBotOwners() {
 }
 
 export function isBotOwner(userId) {
-  if (!userId) {
-    return false;
-  }
-
+  if (!userId) return false;
   return getBotOwners().includes(String(userId));
 }
 
@@ -426,24 +395,16 @@ export function getBotMessage(key, replacements = {}) {
 }
 
 export function isFeatureEnabled(featureKey) {
-  if (!featureKey) {
-    return true;
-  }
-
+  if (!featureKey) return true;
   return botConfig.features?.[featureKey] !== false;
 }
 
 export function isCommandCategoryEnabled(category) {
   const normalized = normalizeCategoryKey(category);
-
-  if (!normalized || normalized === "core") {
-    return true;
-  }
+  if (!normalized || normalized === "core") return true;
 
   const featureKey = COMMAND_CATEGORY_FEATURE_MAP[normalized];
-  if (!featureKey) {
-    return true;
-  }
+  if (!featureKey) return true;
 
   return isFeatureEnabled(featureKey);
 }
@@ -455,9 +416,9 @@ export function getApplicationStatusColor(status) {
 }
 
 export function getDefaultApplicationQuestions() {
-  return (botConfig.applications?.defaultQuestions || []).map((entry) =>
-    typeof entry === "string" ? entry : entry.question,
-  ).filter(Boolean);
+  return (botConfig.applications?.defaultQuestions || [])
+    .map((entry) => (typeof entry === "string" ? entry : entry.question))
+    .filter(Boolean);
 }
 
 export function getColor(path, fallback = "#99AAB5") {
