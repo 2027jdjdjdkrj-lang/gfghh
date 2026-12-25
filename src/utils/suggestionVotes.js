@@ -8,87 +8,48 @@ export const DOWN_EMOJI = '1573676851396612106';  // غلط
 
 const FILE = path.join(process.cwd(), 'data', 'suggestionVotes.json');
 
-let useFallbackEmoji = false;
-export function enableEmojiFallback() {
-  useFallbackEmoji = true;
-}
-
-let cache = null;
-
-function normalizeData(raw) {
-  if (!raw || typeof raw !== 'object') return {};
-  const cleaned = {};
-  for (const [messageId, entry] of Object.entries(raw)) {
-    cleaned[messageId] = {
-      up: Array.isArray(entry?.up) ? [...new Set(entry.up.map(String))] : [],
-      down: Array.isArray(entry?.down) ? [...new Set(entry.down.map(String))] : [],
-    };
-  }
-  return cleaned;
-}
-
 function load() {
-  if (cache) return cache;
   try {
-    const raw = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    cache = normalizeData(raw);
+    return JSON.parse(fs.readFileSync(FILE, 'utf8'));
   } catch {
-    cache = {};
+    return {};
   }
-  return cache;
 }
 
 function save(data) {
-  try {
-    fs.mkdirSync(path.dirname(FILE), { recursive: true });
-    const tmpFile = `${FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmpFile, FILE);
-  } catch (error) {
-    console.error('suggestionVotes: failed to save votes to disk:', error.message);
-  }
+  fs.mkdirSync(path.dirname(FILE), { recursive: true });
+  fs.writeFileSync(FILE, JSON.stringify(data));
 }
 
-export function buildVoteRow(up = 0, down = 0, forceFallback = false) {
-  const fallback = useFallbackEmoji || forceFallback;
-  const upEmoji = fallback ? '👍' : { id: UP_EMOJI };
-  const downEmoji = fallback ? '👎' : { id: DOWN_EMOJI };
-
+export function buildVoteRow(up = 0, down = 0) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId('sug_up')
       .setStyle(ButtonStyle.Secondary)
-      .setEmoji(upEmoji)
+      .setEmoji({ id: UP_EMOJI })
       .setLabel(String(up)),
     new ButtonBuilder()
       .setCustomId('sug_down')
       .setStyle(ButtonStyle.Secondary)
-      .setEmoji(downEmoji)
+      .setEmoji({ id: DOWN_EMOJI })
       .setLabel(String(down)),
   );
 }
 
+// يسجل أو يلغي تصويت الشخص
 export function toggleVote(messageId, userId, type) {
   const data = load();
-  const key = String(messageId);
-  const uid = String(userId);
+  const entry = (data[messageId] ??= { up: [], down: [] });
+  const other = type === 'up' ? 'down' : 'up';
 
-  if (!data[key] || !Array.isArray(data[key].up) || !Array.isArray(data[key].down)) {
-    data[key] = { up: [], down: [] };
-  }
-
-  const entry = data[key];
-  const voteType = type === 'down' ? 'down' : 'up';
-  const otherType = voteType === 'up' ? 'down' : 'up';
-
-  entry[otherType] = entry[otherType].filter((id) => id !== uid);
+  entry[other] = entry[other].filter(id => id !== userId);
 
   let action;
-  if (entry[voteType].includes(uid)) {
-    entry[voteType] = entry[voteType].filter((id) => id !== uid);
+  if (entry[type].includes(userId)) {
+    entry[type] = entry[type].filter(id => id !== userId);
     action = 'removed';
   } else {
-    entry[voteType].push(uid);
+    entry[type].push(userId);
     action = 'added';
   }
 
