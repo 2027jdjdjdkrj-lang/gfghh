@@ -2,7 +2,7 @@ import { Events, MessageFlags } from 'discord.js';
 import { logger } from '../utils/logger.js';
 import { buildVoteRow, toggleVote } from '../utils/suggestionVotes.js';
 
-const MOD = '<:moderator:1519524179396005908>';
+const MOD = '<:1231027924551860297:1585017686000275628>';
 
 const MESSAGES = {
   up: {
