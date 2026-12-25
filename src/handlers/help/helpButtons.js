@@ -43,7 +43,7 @@ export const helpBugReportButton = {
         const githubButton = new ButtonBuilder()
             .setLabel('🐛 Report Bug on GitHub')
             .setStyle(ButtonStyle.Link)
-            .setURL('https://github.com/codebymitch/TitanBot/issues');
+            .setURL('');
 
         const bugRow = new ActionRowBuilder().addComponents(githubButton);
 
@@ -56,18 +56,19 @@ export const helpBugReportButton = {
                 '• 📸 Screenshots if applicable\n' +
                 '• 💻 Your bot version and environment\n\n' +
                 'This helps us fix issues faster and more effectively!',
-            color: 'error'
+            color: 'error',
         });
+
         bugReportEmbed.setFooter({
             text: 'TitanBot Bug Reporting System',
-            iconURL: client.user.displayAvatarURL()
+            iconURL: client.user?.displayAvatarURL?.() || null,
         });
         bugReportEmbed.setTimestamp();
 
         await interaction.reply({
             embeds: [bugReportEmbed],
             components: [bugRow],
-            flags: MessageFlags.Ephemeral
+            flags: MessageFlags.Ephemeral,
         });
     },
 };
@@ -93,6 +94,12 @@ function getPaginationInfo(components) {
 
 export const helpPaginationButton = {
     name: `${PAGINATION_PREFIX}_next`,
+    prefixes: [
+        `${PAGINATION_PREFIX}_first`,
+        `${PAGINATION_PREFIX}_prev`,
+        `${PAGINATION_PREFIX}_next`,
+        `${PAGINATION_PREFIX}_last`,
+    ],
     async execute(interaction, client) {
         try {
             if (!interaction.deferred && !interaction.replied) {
