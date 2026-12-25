@@ -4,11 +4,10 @@ import {
     ButtonBuilder,
     ButtonStyle,
 } from "discord.js";
-import { InteractionHelper } from '../../utils/interactionHelper.js';
+import { InteractionHelper } from "../../utils/interactionHelper.js";
 import { createEmbed } from "../../utils/embeds.js";
-import {
-    createSelectMenu,
-} from "../../utils/components.js";
+import { createSelectMenu } from "../../utils/components.js";
+import { logger } from "../../utils/logger.js";
 import fs from "fs/promises";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -44,8 +43,8 @@ const CATEGORY_ICONS = {
 
 function formatCategoryName(rawCategory) {
     return rawCategory
-        .replace(/_/g, '')
-        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .replace(/_/g, " ")
+        .replace(/([a-z])([A-Z])/g, "$1 $2")
         .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
@@ -78,37 +77,38 @@ export async function createInitialHelpMenu(client) {
     const botName = client?.user?.username || "Bot";
     const embed = createEmbed({
         title: `📖 ${botName} Help`,
-        description: 'Set up your server, pick what to enable, then browse commands below.',
-        color: 'primary',
-        thumbnail: client.user?.displayAvatarURL?.({ size: 1024 }),
+        description: "Set up your server, pick what to enable, then browse commands below.",
+        color: "primary",
+        thumbnail: client?.user?.displayAvatarURL?.({ size: 1024 }) || null,
         fields: [
             {
-                name: '🚀 Getting Started',
+                name: "🚀 Getting Started",
                 value: [
-                    '**1. Launch setup** — Run `/configwizard` to configure prefix, mod role, and logs.',
-                    '**2. Enable systems** — Use `/commands dashboard` to turn categories on or off.',                    '**3. Browse commands** — Use the menu below to view categories and commands.',
-                ].join('\n'),
+                    "**1. Launch setup** — Run `/configwizard` to configure prefix, mod role, and logs.",
+                    "**2. Enable systems** — Use `/commands dashboard` to turn categories on or off.",
+                    "**3. Browse commands** — Use the menu below to view categories and commands.",
+                ].join("\n"),
                 inline: false,
             },
             {
-                name: 'ℹ️ How It Works',
+                name: "ℹ️ How It Works",
                 value: [
-                    '• Dashboard commands manage each feature visually',
-                    '• Settings are saved per server',
-                    '• Slash commands and prefixes both work once enabled',
-                ].join('\n'),
+                    "• Dashboard commands manage each feature visually",
+                    "• Settings are saved per server",
+                    "• Slash commands and prefixes both work once enabled",
+                ].join("\n"),
                 inline: false,
             },
             {
-                name: '\u200B',
-                value: `-# ${botName} is [open source](https://youtu.be/1jCZX8s3bJE?si=NPOYx-vxVE1I5vJK)`,
+                name: "\u200B",
+                value: `-# ${botName} is [open source](https://youtube.com/@top_labowi?si=HVHzdR5ORvlWwxJT)`,
                 inline: false,
             },
         ],
     });
 
-    embed.setFooter({ 
-        text: "Made with ❤️" 
+    embed.setFooter({
+        text: "Made with ❤️",
     });
     embed.setTimestamp();
 
@@ -118,8 +118,8 @@ export async function createInitialHelpMenu(client) {
         .setStyle(ButtonStyle.Danger);
 
     const supportButton = new ButtonBuilder()
-        .setLabel("Support Server")
-        .setURL("https://discord.gg/QnWNz2dKCE")
+        .setLabel("𝐃𝐙  𝐓𝐎𝐏  | 𝐌𝐎𝐃𝐒  6𝐊")
+        .setURL("https://discord.gg/SWN6CsrGC")
         .setStyle(ButtonStyle.Link);
 
     const selectRow = createSelectMenu(
@@ -146,10 +146,8 @@ export default {
         .setDescription("Displays the help menu with all available commands"),
 
     async execute(interaction, guildConfig, client) {
-        
-        const { MessageFlags } = await import('discord.js');
         await InteractionHelper.safeDefer(interaction);
-        
+
         const { embeds, components } = await createInitialHelpMenu(client);
 
         await InteractionHelper.safeEditReply(interaction, {
@@ -174,7 +172,7 @@ export default {
                     components: [],
                 });
             } catch (error) {
-                logger.debug('Help menu close edit failed (interaction may have expired):', error?.message);
+                logger.debug("Help menu close edit failed (interaction may have expired):", error?.message);
             }
         }, HELP_MENU_TIMEOUT_MS);
     },
