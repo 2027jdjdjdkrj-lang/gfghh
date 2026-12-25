@@ -221,7 +221,60 @@ export default {
       startServerTasks(client);
       if (message.author.bot || !message.guild) return;
 
-      logger.debug(`Message received from ${message.author.tag}: ${message.content}`);  if (await runMigrateCommand(message)) return;  const countingProcessed = await handleCountingGame(message, client); if (countingProcessed) return;  if (message.channel.id === SUGGESTION_CHANNEL_ID) { await handleSuggestion(message); return; }  if (OFFERS_CHANNEL_IDS.has(message.channel.id)) { await handleOffer(message); return; }  if (await handleEmbedCommand(message)) return;  handleAutoResponse(message);  if (await handleStaffDirectCommands(message)) return;  await handlePrefixCommand(message, client); await handleLeveling(message, client); } catch (error) { logger.error('Error in messageCreate event:', error); } }, };  function hasRequiredRoleOrHigher(member, guild) { if (!member \vert{}\vert{} !guild) return false; if (member.id === guild.ownerId \vert{}\vert{} member.permissions.has(PermissionsBitField.Flags.Administrator)) { return true; } const requiredRole = guild.roles.cache.get(REQUIRED_ROLE_ID); if (!requiredRole) return member.roles.cache.has(REQUIRED_ROLE_ID); return member.roles.highest.position >= requiredRole.position; }  async function handleStaffDirectCommands(message) { try { const content = message.content.trim(); if (!content) return false;  const parts = content.split(/\s+/); const cmd = parts[0].toLowerCase(); const staffCommands = new Set(['تف', 'مسح', 'رول', 'سكت', 'سحب']); if (!staffCommands.has(cmd)) return false;  if (!hasRequiredRoleOrHigher(message.member, message.guild)) { await message.reply({ content: `❌ هذا الأمر متاح فقط لأصحاب رتبة <@&${REQUIRED_ROLE_ID}> وما فوقها.`,
+      logger.debug(`Message received from ${message.author.tag}: ${message.content}`);
+
+      if (await runMigrateCommand(message)) return;
+
+      const countingProcessed = await handleCountingGame(message, client);
+      if (countingProcessed) return;
+
+      if (message.channel.id === SUGGESTION_CHANNEL_ID) {
+        await handleSuggestion(message);
+        return;
+      }
+
+      if (OFFERS_CHANNEL_IDS.has(message.channel.id)) {
+        await handleOffer(message);
+        return;
+      }
+
+      if (await handleEmbedCommand(message)) return;
+
+      handleAutoResponse(message);
+
+      if (await handleStaffDirectCommands(message)) return;
+
+      await handlePrefixCommand(message, client);
+      await handleLeveling(message, client);
+    } catch (error) {
+      logger.error('Error in messageCreate event:', error);
+    }
+  },
+};
+
+function hasRequiredRoleOrHigher(member, guild) {
+  if (!member || !guild) return false;
+  if (member.id === guild.ownerId || member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+    return true;
+  }
+  const requiredRole = guild.roles.cache.get(REQUIRED_ROLE_ID);
+  if (!requiredRole) return member.roles.cache.has(REQUIRED_ROLE_ID);
+  return member.roles.highest.position >= requiredRole.position;
+}
+
+async function handleStaffDirectCommands(message) {
+  try {
+    const content = message.content.trim();
+    if (!content) return false;
+
+    const parts = content.split(/\s+/);
+    const cmd = parts[0].toLowerCase();
+    const staffCommands = new Set(['تف', 'مسح', 'رول', 'سكت', 'سحب']);
+    if (!staffCommands.has(cmd)) return false;
+
+    if (!hasRequiredRoleOrHigher(message.member, message.guild)) {
+      await message.reply({
+        content: `❌ هذا الأمر متاح فقط لأصحاب رتبة <@&${REQUIRED_ROLE_ID}> وما فوقها.`,
         allowedMentions: { parse: [] },
       }).catch(() => {});
       return true;
@@ -238,7 +291,7 @@ export default {
         return true;
       }
       const reason = parts.slice(2).join(' ').trim() || 'لم يتم تحديد سبب';
-      await targetMember.ban({ reason: `${reason} \vert{} بواسطة ${message.author.tag}` });
+      await targetMember.ban({ reason: `${reason} | بواسطة ${message.author.tag}` });
       await message.reply(`✅ تم حظر **${targetMember.user.tag}** بنجاح.\n**السبب:** ${reason}`).catch(() => {});
       return true;
     }
@@ -331,8 +384,27 @@ export default {
         return true;
       }
       const reason = parts.slice(reasonStartIndex).join(' ').trim() || 'لم يتم تحديد سبب';
-      await targetMember.timeout(durationMs, `${reason} \vert{} بواسطة ${message.author.tag}`);
-      await message.reply(`🔇 تم إعطاء **${targetMember.user.tag}** تايم أوت بنجاح.\n**السبب:** ${reason}`).catch(() => {}); return true; }  if (cmd === 'سحب') { const targetMember = message.mentions.members.first(); if (!targetMember) { await message.reply('❌ منشن العضو الذي تريد سحبه، مثال: `سحب @عضو`').catch(() => {}); return true; } if (!targetMember.voice?.channel) { await message.reply('❌ العضو المذكور غير متواجد في أي روم صوتي حالياً.').catch(() => {}); return true; } const voiceChannel = message.guild.channels.cache.get(TARGET_VOICE_CHANNEL_ID); if (!voiceChannel) { await message.reply('❌ الروم الصوتي المحدد غير موجود في السيرفر.').catch(() => {}); return true; } await targetMember.voice.setChannel(voiceChannel, `سحب بواسطة ${message.author.tag}`);
+      await targetMember.timeout(durationMs, `${reason} | بواسطة ${message.author.tag}`);
+      await message.reply(`🔇 تم إعطاء **${targetMember.user.tag}** تايم أوت بنجاح.\n**السبب:** ${reason}`).catch(() => {});
+      return true;
+    }
+
+    if (cmd === 'سحب') {
+      const targetMember = message.mentions.members.first();
+      if (!targetMember) {
+        await message.reply('❌ منشن العضو الذي تريد سحبه، مثال: `سحب @عضو`').catch(() => {});
+        return true;
+      }
+      if (!targetMember.voice?.channel) {
+        await message.reply('❌ العضو المذكور غير متواجد في أي روم صوتي حالياً.').catch(() => {});
+        return true;
+      }
+      const voiceChannel = message.guild.channels.cache.get(TARGET_VOICE_CHANNEL_ID);
+      if (!voiceChannel) {
+        await message.reply('❌ الروم الصوتي المحدد غير موجود في السيرفر.').catch(() => {});
+        return true;
+      }
+      await targetMember.voice.setChannel(voiceChannel, `سحب بواسطة ${message.author.tag}`);
       await message.reply(`🔊 تم سحب **${targetMember.user.tag}** إلى <#${TARGET_VOICE_CHANNEL_ID}> بنجاح.`).catch(() => {});
       return true;
     }
@@ -493,4 +565,121 @@ async function handlePrefixCommand(message, client) {
     const guildConfig = await getGuildConfig(client, message.guild.id);
     const prefix = guildConfig?.prefix || getCommandPrefix();
     const parsed = parsePrefixCommand(message.content, prefix);
-    if (!parsed)
+    if (!parsed) return;
+
+    let { commandName, args } = parsed;
+    const musicPrefixShortcut = commandName.toLowerCase();
+    const MUSIC_PREFIX_SHORTCUTS = new Set(['leave', 'pause', 'resume', 'skip', 'stop', 'volume']);
+    if (MUSIC_PREFIX_SHORTCUTS.has(musicPrefixShortcut)) {
+      commandName = 'music';
+      args = [musicPrefixShortcut, ...args];
+    }
+
+    const resolvedCommandName = resolveCommandAlias(commandName);
+    const command = client.commands.get(resolvedCommandName);
+    if (!command) return;
+
+    if (isMaintenanceMode() && !isBotOwner(message.author.id)) {
+      await message.channel.send({
+        embeds: [createEmbed({ title: 'Maintenance Mode', description: getBotMessage('maintenanceMode'), color: 'warning' })],
+      }).catch(() => {});
+      return;
+    }
+
+    if (!isCommandCategoryEnabled(command.category)) {
+      await message.channel.send({
+        embeds: [createEmbed({ title: 'Feature Disabled', description: getBotMessage('commandDisabled'), color: 'error' })],
+      }).catch(() => {});
+      return;
+    }
+
+    const restriction = getPrefixRestriction(command, args, resolveSubcommandAlias);
+    if (!supportsPrefixExecution(command) || restriction.blocked) {
+      if (restriction.blocked && restriction.reason) {
+        await message.channel.send({
+          embeds: [createEmbed({
+            title: 'Slash Command Only',
+            description: `${restriction.reason}\nUse \`/${resolvedCommandName}\` instead.`,
+            color: 'info',
+          })],
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    if (!(await isCommandEnabled(client, message.guild.id, resolvePrefixAccessKey(command.data, args), command.category))) {
+      await message.channel.send({
+        embeds: [createEmbed({ title: 'Command Disabled', description: 'This command has been disabled for this server.', color: 'error' })],
+      }).catch(() => {});
+      return;
+    }
+
+    const abuseProtection = await enforceAbuseProtection(
+      { guildId: message.guild.id, user: message.author },
+      command,
+      resolvedCommandName,
+    );
+    if (!abuseProtection.allowed) {
+      const formattedCooldown = formatCooldownDuration(abuseProtection.remainingMs);
+      await message.channel.send({
+        embeds: [createEmbed({
+          title: 'Command Cooldown',
+          description: `This command is on cooldown. Please wait ${formattedCooldown} before trying again.`,
+          color: 'error',
+        })],
+      }).catch(() => {});
+      return;
+    }
+
+    await executePrefixCommand(command, message, args, client, prefix, guildConfig);
+  } catch (error) {
+    logger.error('Error handling prefix command:', error);
+  }
+}
+
+async function handleCountingGame(message, client) {
+  try {
+    const config = await getCountingGameConfig(client, message.guild.id);
+    if (!config.enabled || !config.channelId || message.channel.id !== config.channelId) return false;
+
+    const content = message.content.trim();
+    const validCount = isValidCountingMessage(content, config);
+    const invalidAttempt = !validCount || message.author.id === config.lastUserId;
+
+    if (invalidAttempt) {
+      await message.delete().catch(() => {});
+      await saveCountingGameConfig(client, message.guild.id, {
+        ...config,
+        nextNumber: 1,
+        lastUserId: null,
+        currentStreak: 0,
+      });
+
+      const failureMessage = await message.channel.send(`❌ Count broken by <@${message.author.id}>. The sequence has been reset to **1**.`);
+      setTimeout(() => failureMessage.delete().catch(() => {}), 10000);
+      return true;
+    }
+
+    await recordCorrectCount(client, message.guild.id, message.author.id);
+    return true;
+  } catch (error) {
+    logger.error('Error handling counting game:', error);
+    return false;
+  }
+}
+
+async function handleLeveling(message, client) {
+  try {
+    const rateLimitKey = `xp-event:${message.guild.id}:${message.author.id}`;
+    const allowed = await checkRateLimit(rateLimitKey, MESSAGE_XP_RATE_LIMIT_ATTEMPTS, MESSAGE_XP_RATE_LIMIT_WINDOW_MS);
+    if (!allowed) return;
+
+    const config = await getLevelingConfig(client, message.guild.id);
+    if (!config?.enabled) return;
+
+    await getUserLevelData(client, message.guild.id, message.author.id);
+    await addXp(client, message.guild.id, message.author.id, message);
+  } catch (error) {
+    logger.error('Error handling leveling:', error);
+  }
+}
