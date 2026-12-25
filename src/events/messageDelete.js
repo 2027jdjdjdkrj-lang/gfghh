@@ -1,84 +1,53 @@
-import { Events } from 'discord.js';
-import { logEvent, EVENT_TYPES } from '../services/loggingService.js';
-import { logger } from '../utils/logger.js';
-import { getReactionRoleMessage, deleteReactionRoleMessage } from '../services/reactionRoleService.js';
-import { formatLogLine } from '../utils/logging/logEmbeds.js';
-
-const MAX_LOGGED_MESSAGE_CONTENT_LENGTH = 1024;
+import { Events } from "discord.js";
+import { logger, startupLog } from "../utils/logger.js";
+import config from "../config/application.js";
+import { reconcileReactionRoleMessages } from "../services/reactionRoleService.js";
+import { reconcileTicketPanels, reconcileVerificationPanels, reconcileReactionRolePanelHealth } from "../services/panelHealthService.js";
+import { reconcileLevelRoles } from "../services/leveling/levelRoleSyncService.js";
+import { initRiffyAfterReady } from "../services/music/riffySetup.js";
 
 export default {
-  name: Events.MessageDelete,
-  once: false,
+  name: Events.ClientReady,
+  once: true,
 
-  async execute(message) {
+  async execute(client) {
     try {
-      if (!message.guild) return;
+      client.user.setPresence(config.bot.presence);
 
-      try {
-        const reactionRoleData = await getReactionRoleMessage(message.client, message.guild.id, message.id);
-        if (reactionRoleData) {
-          await deleteReactionRoleMessage(message.client, message.guild.id, message.id);
-          logger.info(`Cleaned up reaction role database entry for manually deleted message ${message.id} in guild ${message.guild.id}`);
+      startupLog(`Ready! Logged in as ${client.user.tag}`);
+      startupLog(`Serving ${client.guilds.cache.size} guild(s)`);
+      startupLog(`Loaded ${client.commands.size} commands`);
 
-          try {
-            await logEvent({
-              client: message.client,
-              guildId: message.guild.id,
-              eventType: EVENT_TYPES.REACTION_ROLE_DELETE,
-              data: {
-                title: 'Reaction Role Removed',
-                lines: [
-                  formatLogLine('Channel', message.channel ? `${message.channel.name} ${message.channel.toString()}` : 'Unknown'),
-                  formatLogLine('Message ID', `\`${message.id}\``),
-                  formatLogLine('Cleanup', 'Database entry removed automatically'),
-                ],
-                quoted: true,
-              }
-            });
-          } catch (logCleanupError) {
-            logger.warn('Failed to log reaction role cleanup after manual message deletion:', logCleanupError);
-          }
-        }
-      } catch (reactionRoleCleanupError) {
-        logger.warn(`Failed to clean up reaction role data for deleted message ${message.id}:`, reactionRoleCleanupError);
+      if (client.config?.features?.music) {
+        initRiffyAfterReady(client);
       }
 
-      if (message.author?.bot) return;
+      const reconciliationSummary = await reconcileReactionRoleMessages(client);
+      startupLog(
+        `Reaction role reconciliation: scanned ${reconciliationSummary.scannedMessages}, removed ${reconciliationSummary.removedMessages}, errors ${reconciliationSummary.errors}`
+      );
 
-      const metaLines = [
-        formatLogLine('Channel', message.channel ? `${message.channel.name} ${message.channel.toString()}` : 'Unknown'),
-        formatLogLine('Message ID', `\`${message.id}\``),
-        formatLogLine('Message author', message.author ? message.author.toString() : 'Unknown'),
-        formatLogLine('Message created', `<t:${Math.floor(message.createdTimestamp / 1000)}:R>`),
-      ];
+      const ticketPanelSummary = await reconcileTicketPanels(client);
+      startupLog(
+        `Ticket panel health: scanned ${ticketPanelSummary.scannedGuilds} guilds, healthy ${ticketPanelSummary.healthyPanels}, deleted ${ticketPanelSummary.deletedPanels}, missing channel ${ticketPanelSummary.missingChannels}, recovered ${ticketPanelSummary.recoveredIds}, errors ${ticketPanelSummary.errors}`
+      );
 
-      let messageBody = null;
-      if (message.content) {
-        messageBody = message.content.length > MAX_LOGGED_MESSAGE_CONTENT_LENGTH
-          ? `${message.content.substring(0, MAX_LOGGED_MESSAGE_CONTENT_LENGTH - 3)}...`
-          : message.content;
-      }
+      const verificationPanelSummary = await reconcileVerificationPanels(client);
+      startupLog(
+        `Verification panel health: scanned ${verificationPanelSummary.scannedGuilds} guilds, healthy ${verificationPanelSummary.healthyPanels}, deleted ${verificationPanelSummary.deletedPanels}, missing channel ${verificationPanelSummary.missingChannels}, recovered ${verificationPanelSummary.recoveredIds}, errors ${verificationPanelSummary.errors}`
+      );
 
-      if (message.attachments.size > 0) {
-        metaLines.push(formatLogLine('Attachments', String(message.attachments.size)));
-      }
+      const reactionRolePanelSummary = await reconcileReactionRolePanelHealth(client);
+      startupLog(
+        `Reaction role panel health: scanned ${reactionRolePanelSummary.scannedPanels} panels, healthy ${reactionRolePanelSummary.healthyPanels}, deleted ${reactionRolePanelSummary.deletedPanels}, missing channel ${reactionRolePanelSummary.missingChannels}, recovered ${reactionRolePanelSummary.recoveredIds}, errors ${reactionRolePanelSummary.errors}`
+      );
 
-      await logEvent({
-        client: message.client,
-        guildId: message.guild.id,
-        eventType: EVENT_TYPES.MESSAGE_DELETE,
-        data: {
-          title: 'Message deleted',
-          lines: metaLines,
-          quoted: true,
-          section: messageBody ? { title: 'Message', body: messageBody || '*(empty message)*' } : null,
-          userId: message.author?.id,
-          channelId: message.channel.id,
-        }
-      });
-
+      const levelRoleSummary = await reconcileLevelRoles(client);
+      startupLog(
+        `Level role sync: scanned ${levelRoleSummary.scannedGuilds} guilds, pruned ${levelRoleSummary.prunedRewardEntries} stale rewards, re-awarded ${levelRoleSummary.rolesReAwarded} roles, errors ${levelRoleSummary.errors}`
+      );
     } catch (error) {
-      logger.error('Error in messageDelete event:', error);
+      logger.error("Error in ready event:", error);
     }
-  }
+  },
 };
