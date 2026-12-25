@@ -1,4 +1,4 @@
-import { Events, EmbedBuilder, AttachmentBuilder, PermissionsBitField } from 'discord.js';
+import { Events, EmbedBuilder, AttachmentBuilder } from 'discord.js';
 import { logger } from '../utils/logger.js';
 import { parsePrefixCommand } from '../utils/prefixParser.js';
 import { supportsPrefixExecution, executePrefixCommand, resolvePrefixAccessKey } from '../utils/messageAdapter.js';
@@ -9,16 +9,15 @@ import { getCommandPrefix, getBotMessage, isBotOwner, isCommandCategoryEnabled, 
 import { enforceAbuseProtection, formatCooldownDuration } from '../utils/abuseProtection.js';
 import { createEmbed } from '../utils/embeds.js';
 import { isCommandEnabled } from '../services/commandAccessService.js';
-import { buildVoteRow, enableEmojiFallback } from '../utils/suggestionVotes.js';
+import { buildVoteRow } from '../utils/suggestionVotes.js';
+import { handleOffer } from './interactionCreate.js';
 
 // ==========================================
 // إعدادات نظام الاقتراحات
 // ==========================================
 const SUGGESTION_CHANNEL_ID = '1437792846907183165';
 
-// ==========================================
-// إعدادات نظام العروض (بسيط: خط تحت كل منتج)
-// ==========================================
+// رومات العروض (أي روم تضيف ايديه هنا يشتغل فيه نظام العروض)
 const OFFERS_CHANNEL_IDS = new Set([
   '1435618260581355603',
   '1525244109470695555',
@@ -29,229 +28,65 @@ const OFFERS_CHANNEL_IDS = new Set([
   '1524895972763766845',
 ]);
 
-const DIVIDER_LINE_GIF =
-  'https://cdn.discordapp.com/attachments/1391737614926614588/1555914383253708850/standard-1.gif?backend=b2&ex=6ac2ea70&is=6ac198f0&hm=15533f388cc6ffddc683615e6f416376bd0bd16b83a7ec36e905c0037bc320d7&';
-
+// إيموجي يظهر في بداية نص الاقتراح وأوامر الإدارة
 const START_EMOJI_FULL = '<:moderator:1519524179396005908>';
+const MOD = START_EMOJI_FULL;
+
+// المنطقة الزمنية للوقت اللي يظهر في أسفل الاقتراح (غيّرها لو تبي)
 const SUGGESTION_TIMEZONE = 'Asia/Riyadh';
 
 // ==========================================
-// إعدادات الصلاحيات والأوامر الإدارية السريعة
+// إعدادات أوامر الإدارة
 // ==========================================
-const REQUIRED_ROLE_ID = '1414751141706731691';
-const TARGET_VOICE_CHANNEL_ID = '1391735874924052560';
 
-// ==========================================
-// إعدادات عداد الأعضاء + دخول البوت للروم الصوتي
-// ==========================================
-const MEMBER_COUNT_CHANNEL_ID = '1408480160377737319';
-const BOT_VOICE_CHANNEL_ID = '1391735874924052560';
-const MIN_RENAME_GAP = 5 * 60 * 1000; // ديسكورد يحدد تغيير اسم الروم (مرتين كل 10 دقائق)
+// أول رول يقدر يستخدم الأوامر (وأي رول فوقه يقدر)
+const STAFF_ROLE_ID = '1414751141706731691';
 
-// الأوامر التي ترد عليها للإدارة فقط
-const STAFF_ONLY_REPLIES = new Set(['خط', 'تفضل']);
+// الروم الصوتي اللي يسحب له أمر "سحب"
+const PULL_VOICE_CHANNEL_ID = '1391735874924052560';
 
-const TAFADDAL_REPLY = `> **السلام عليڪم**
-> **هـنـا طـاقـم عمـل**
+const MAX_CLEAR = 1000;
+const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;      // 10 دقايق لو ما حددت مدة
+const MAX_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000; // أقصى مدة يسمح فيها ديسكورد (28 يوم)
 
-> **معـڪ الـعضو <@1382453552081010709> ڪيف يمكـنـني خدمتك :**
-https://cdn.discordapp.com/attachments/1399176418415607870/1468651951339339796/1339174610775703626.gif?ex=6984cc37&is=69837ab7&hm=72ae6401246f68cb693b3517d083d6d3ffcfc00ff35d561f5c7628cf48469052&`;
-
-const CLAN_TAG_REPLY = '𝐃𝐳𝐓𝐩 |';
-
-const TAQDIM_REPLY = `**مرحبًا بالجميع،**
-
-**إذا كنت ترغب في الحصول على رتبة Seller، يجب أن يكون لديك 7 Feedbacks على الأقل.**
-
-**أما إذا كنت ترغب في التقديم للانضمام إلى فريق الإ، يمكنك تعبئة استمارة التقديم من**
-
-(   [𝐀𝐩𝐩𝐥𝐲・𝐓𝐞𝐚𝐦](https://forms.gle/w3V2eweKrrTy7DaR6)   )
-
-**يرجى التأكد من تعبئة الاستمارة بالمعلومات المطلوبة بشكل صحيح.**`;
-
-const IALAN_REPLY = `**وي خوتي لعزاز 🤍<:emoji141:1495087751152926872>**
-
-**أي واحد حاب يدير **Partnership** مع سيرفرو، يقدر يفتح **Ticket** بكل سهولة، ويشوف الشروط الموجودة هنا:**
-https://discord.com/channels/1343103634761715755/1536436773020897311
-
-**وبالنسبة للي حاب يدير **Advertisement** لسيرفرو، هاذي هي الأسعار:**
-
-**قائمة الأسعار:**
-
-**يومين:** 10 آلاف دج  20M Credit
-
-**4 أيام:** 20 ألف دج  40M Credit
-
-**6 أيام:** 50 ألف دج  80M Credit
-
-**8 أيام:** 80 ألف دج  100M Credit
-
-**10 أيام:** 100 ألف دج 120M Credit
-
-**للحجز أو الاستفسار:**
-
-**تواصل معنا في الخاص أو افتح Ticket**
-
-**نتشرفو بخدمتكم، ونتمنّاو نكونو عند حسن ظنكم دائمًا. 🤍<:emoji141:1495087751152926872>**`;
-
-// تحميل أمر النقل بشكل آمن: لو الملف ناقص أو فيه خطأ، البوت يشتغل عادي ويكتب الخطأ في الـ logs
-let migrateHandler = null;
-let migrateLoadTried = false;
-
-async function runMigrateCommand(message) {
-  if (!migrateLoadTried) {
-    migrateLoadTried = true;
-    try {
-      const mod = await import('../utils/channelMigrator.js');
-      migrateHandler = mod.handleMigrateCommand;
-    } catch (error) {
-      logger.error('channelMigrator.js failed to load, the migrate command is disabled:', error);
-    }
-  }
-  return migrateHandler ? migrateHandler(message) : false;
-}
-
-// تحميل مكتبة الصوت بشكل آمن: لو غير منصّبة، يشتغل باقي البوت عادي وتتعطل ميزة الصوت فقط
-let voiceLib = null;
-let voiceLoadTried = false;
-
-async function getVoiceLib() {
-  if (voiceLib || voiceLoadTried) return voiceLib;
-  voiceLoadTried = true;
-  try {
-    voiceLib = await import('@discordjs/voice');
-  } catch (error) {
-    logger.error('@discordjs/voice failed to load, voice features are disabled. Run: npm i @discordjs/voice sodium-native', error);
-  }
-  return voiceLib;
-}
+// الكلمات اللي تشغّل كل أمر (تقدر تغيرها أو تضيف كلمات)
+const WORDS = {
+  ban: ['تف', 'بان'],
+  clear: ['مسح'],
+  role: ['رول'],
+  timeout: ['سكت', 'ميوت'],
+  pull: ['سحب'],
+};
 
 // ==========================================
-// عداد الأعضاء + الروم الصوتي (يشتغل مرة واحدة فقط)
+// نقطة الدخول الرئيسية للحدث
 // ==========================================
-let serverTasksStarted = false;
-let lastCounterUpdate = 0;
-let counterTimer = null;
-
-async function updateMemberCount(client) {
-  try {
-    const channel = await client.channels.fetch(MEMBER_COUNT_CHANNEL_ID);
-    if (!channel) return;
-
-    const name = `Members: ${channel.guild.memberCount}`;
-    if (channel.name === name) return;
-
-    await channel.setName(name, 'تحديث عدد الأعضاء');
-    lastCounterUpdate = Date.now();
-  } catch (error) {
-    logger.error('updateMemberCount failed:', error);
-  }
-}
-
-function scheduleCounterUpdate(client) {
-  if (counterTimer) return;
-  const wait = Math.max(0, MIN_RENAME_GAP - (Date.now() - lastCounterUpdate));
-  counterTimer = setTimeout(async () => {
-    counterTimer = null;
-    await updateMemberCount(client);
-  }, wait);
-}
-
-async function joinBotVoice(client) {
-  try {
-    const voice = await getVoiceLib();
-    if (!voice) return;
-    const { joinVoiceChannel, getVoiceConnection, entersState, VoiceConnectionStatus } = voice;
-
-    const channel = await client.channels.fetch(BOT_VOICE_CHANNEL_ID);
-    if (!channel?.isVoiceBased()) return;
-
-    if (getVoiceConnection(channel.guild.id)) return;
-    if (client.riffy?.players?.get(channel.guild.id)) return; // الموسيقى تدير الصوت الآن
-
-    const connection = joinVoiceChannel({
-      channelId: channel.id,
-      guildId: channel.guild.id,
-      adapterCreator: channel.guild.voiceAdapterCreator,
-      selfDeaf: true,
-    });
-
-    // لو انقطع البوت أو انسحب، يرجع تلقائياً
-    connection.on(VoiceConnectionStatus.Disconnected, async () => {
-      try {
-        await Promise.race([
-          entersState(connection, VoiceConnectionStatus.Signalling, 5000),
-          entersState(connection, VoiceConnectionStatus.Connecting, 5000),
-        ]);
-      } catch {
-        connection.destroy();
-        if (client.riffy?.players?.get(channel.guild.id)) return; // الموسيقى تدير الصوت الآن
-        setTimeout(() => joinBotVoice(client), 5000);
-      }
-    });
-  } catch (error) {
-    logger.error('joinBotVoice failed:', error);
-  }
-}
-
-function startServerTasks(client) {
-  if (serverTasksStarted) return;
-  serverTasksStarted = true;
-
-  updateMemberCount(client);
-  setInterval(() => updateMemberCount(client), 10 * 60 * 1000);
-
-  client.on(Events.GuildMemberAdd, () => scheduleCounterUpdate(client));
-  client.on(Events.GuildMemberRemove, () => scheduleCounterUpdate(client));
-
-  joinBotVoice(client);
-
-  // فحص كل دقيقة: لو البوت طلع من الروم الصوتي أو انقطع الاتصال، يرجع
-  setInterval(async () => {
-    try {
-      const voice = await getVoiceLib();
-      if (!voice) return;
-      const channel = await client.channels.fetch(BOT_VOICE_CHANNEL_ID).catch(() => null);
-      if (!channel) return;
-      const conn = voice.getVoiceConnection(channel.guild.id);
-      if (client.riffy?.players?.get(channel.guild.id)) return; // الموسيقى تدير الصوت الآن
-      if (!conn || conn.state.status === voice.VoiceConnectionStatus.Destroyed) {
-        await joinBotVoice(client);
-      }
-    } catch (error) {
-      logger.error('voice health check failed:', error);
-    }
-  }, 60 * 1000);
-}
-
 export default {
   name: Events.MessageCreate,
   async execute(message, client) {
     try {
-      startServerTasks(client);
-
+      // تجاهل البوتات والرسائل الخاصة
       if (message.author.bot || !message.guild) return;
 
-      // نقل الصور بين الرومات: نقل  (أو: نقل #القديم #الجديد)
-      if (await runMigrateCommand(message)) return;
-
+      // 0. نظام الاقتراحات
       if (message.channel.id === SUGGESTION_CHANNEL_ID) {
         await handleSuggestion(message);
-        return;
+        return; // ما نكمل للردود التلقائية أو الأوامر داخل روم الاقتراحات
       }
 
+      // 0.5 نظام العروض (كل رومات العروض)
       if (OFFERS_CHANNEL_IDS.has(message.channel.id)) {
         await handleOffer(message);
         return;
       }
 
-      if (await handleEmbedCommand(message)) return;
+      // 0.7 أوامر الإدارة (تف / مسح / رول / سكت / سحب) للإدارة فقط
+      if (await handleModerationCommand(message)) return;
 
+      // 1. معالج الردود التلقائية (يعمل فوراً)
       handleAutoResponse(message);
 
-      const handledStaffCommand = await handleStaffDirectCommands(message);
-      if (handledStaffCommand) return;
-
+      // 2. معالج الأوامر العادية
       await handlePrefixCommand(message, client);
     } catch (error) {
       logger.error('Error in messageCreate event:', error);
@@ -259,223 +94,21 @@ export default {
   },
 };
 
-function hasRequiredRoleOrHigher(member, guild) {
-  if (!member || !guild) return false;
-  if (member.id === guild.ownerId || member.permissions.has(PermissionsBitField.Flags.Administrator)) {
-    return true;
-  }
-
-  const requiredRole = guild.roles.cache.get(REQUIRED_ROLE_ID);
-  if (!requiredRole) {
-    return member.roles.cache.has(REQUIRED_ROLE_ID);
-  }
-
-  return member.roles.highest.position >= requiredRole.position;
-}
-
-async function handleStaffDirectCommands(message) {
-  try {
-    const content = message.content.trim();
-    if (!content) return false;
-
-    const parts = content.split(/\s+/);
-    const cmd = parts[0].toLowerCase();
-
-    const staffCommands = new Set(['تف', 'مسح', 'رول', 'سكت', 'سحب']);
-    if (!staffCommands.has(cmd)) return false;
-
-    if (!hasRequiredRoleOrHigher(message.member, message.guild)) {
-      await message.reply({
-        content: `❌ هذا الأمر متاح فقط لأصحاب رتبة <@&${REQUIRED_ROLE_ID}> وما فوقها.`,
-        allowedMentions: { parse: [] },
-      }).catch(() => {});
-      return true;
-    }
-
-    if (cmd === 'تف') {
-      const targetMember = message.mentions.members.first();
-      if (!targetMember) {
-        await message.reply('❌ منشن العضو الذي تريد حظره، مثال: `تف @عضو سبب الحظر`').catch(() => {});
-        return true;
-      }
-
-      if (!targetMember.bannable) {
-        await message.reply('❌ لا أستطيع حظر هذا العضو (رتبته أعلى من رتبتي أو يملك صلاحيات أعلى).').catch(() => {});
-        return true;
-      }
-
-      const reason = parts.slice(2).join(' ').trim() || 'لم يتم تحديد سبب';
-      await targetMember.ban({ reason: `${reason} | بواسطة ${message.author.tag}` });
-      await message.reply(`✅ تم حظر **${targetMember.user.tag}** بنجاح.\n**السبب:** ${reason}`).catch(() => {});
-      return true;
-    }
-
-    if (cmd === 'مسح') {
-      const amount = parseInt(parts[1], 10);
-      if (!amount || isNaN(amount) || amount < 1 || amount > 1000) {
-        await message.reply('❌ اكتب عدداً صحيحاً من الرسائل بين **1** و **1000**، مثال: `مسح 100`').catch(() => {});
-        return true;
-      }
-
-      await message.delete().catch(() => {});
-
-      let remaining = amount;
-      let totalDeleted = 0;
-
-      while (remaining > 0) {
-        const batchSize = Math.min(remaining, 100);
-        const fetched = await message.channel.messages.fetch({ limit: batchSize }).catch(() => null);
-        if (!fetched || fetched.size === 0) break;
-
-        const fourteenDaysAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
-        const deletable = fetched.filter(m => m.createdTimestamp > fourteenDaysAgo);
-
-        if (deletable.size === 0) break;
-
-        const deleted = await message.channel.bulkDelete(deletable, true).catch(() => null);
-        const deletedCount = deleted ? deleted.size : 0;
-        totalDeleted += deletedCount;
-
-        if (deletedCount < batchSize) break;
-        remaining -= deletedCount;
-
-        if (remaining > 0) {
-          await new Promise(resolve => setTimeout(resolve, 600));
-        }
-      }
-
-      const confirmMsg = await message.channel.send(`🧹 تم مسح **${totalDeleted}** رسالة بنجاح.`).catch(() => null);
-      if (confirmMsg) {
-        setTimeout(() => confirmMsg.delete().catch(() => {}), 4000);
-      }
-      return true;
-    }
-
-    if (cmd === 'رول') {
-      if (parts.length === 1) {
-        await message.reply(
-          `📌 **شرح أمر الرول:**\n` +
-          `• لإعطاء رتبة لعضو، اكتب: \`رول @العضو @الرتبة\`\n` +
-          `• تأكد أن رتبة البوت أعلى من الرتبة التي تريد إعطاؤها.`
-        ).catch(() => {});
-        return true;
-      }
-
-      const targetMember = message.mentions.members.first();
-      const targetRole = message.mentions.roles.first();
-
-      if (!targetMember || !targetRole) {
-        await message.reply('❌ يجب منشن العضو والرتبة معاً، مثال: `رول @عضو @رتبة`\nأو اكتب `رول` فقط لمعرفة الشرح.').catch(() => {});
-        return true;
-      }
-
-      const botMember = message.guild.members.me;
-      if (botMember && targetRole.position >= botMember.roles.highest.position) {
-        await message.reply('❌ لا أستطيع إعطاء هذه الرتبة لأنها أعلى من رتبتي أو مساوية لها.').catch(() => {});
-        return true;
-      }
-
-      if (targetMember.roles.cache.has(targetRole.id)) {
-        await message.reply(`ℹ️ العضو **${targetMember.user.tag}** يملك رتبة **${targetRole.name}** بالفعل.`).catch(() => {});
-        return true;
-      }
-
-      await targetMember.roles.add(targetRole, `إعطاء رتبة بواسطة ${message.author.tag}`);
-      await message.reply(`✅ تم إعطاء رتبة **${targetRole.name}** إلى **${targetMember.user.tag}**.`).catch(() => {});
-      return true;
-    }
-
-    if (cmd === 'سكت') {
-      const targetMember = message.mentions.members.first();
-      if (!targetMember) {
-        await message.reply('❌ منشن العضو، مثال: `سكت @عضو 10m إزعاج` (المدد: `s` ثواني، `m` دقائق، `h` ساعات، `d` أيام)').catch(() => {});
-        return true;
-      }
-
-      if (!targetMember.moderatable) {
-        await message.reply('❌ لا أستطيع إعطاء تايم أوت لهذا العضو.').catch(() => {});
-        return true;
-      }
-
-      let durationMs = 10 * 60 * 1000;
-      let reasonStartIndex = 2;
-
-      const durationArg = parts[2]?.toLowerCase();
-      const durationMatch = durationArg?.match(/^(\d+)(s|m|h|d)$/);
-      if (durationMatch) {
-        const value = parseInt(durationMatch[1], 10);
-        const unit = durationMatch[2];
-        const multipliers = {
-          s: 1000,
-          m: 60 * 1000,
-          h: 60 * 60 * 1000,
-          d: 24 * 60 * 60 * 1000,
-        };
-        durationMs = value * multipliers[unit];
-        reasonStartIndex = 3;
-      }
-
-      const maxTimeoutMs = 28 * 24 * 60 * 60 * 1000;
-      if (durationMs <= 0 || durationMs > maxTimeoutMs) {
-        await message.reply('❌ المدة يجب أن تكون بين ثانية واحدة و **28 يوماً**.').catch(() => {});
-        return true;
-      }
-
-      const reason = parts.slice(reasonStartIndex).join(' ').trim() || 'لم يتم تحديد سبب';
-      await targetMember.timeout(durationMs, `${reason} | بواسطة ${message.author.tag}`);
-      await message.reply(`🔇 تم إعطاء **${targetMember.user.tag}** تايم أوت بنجاح.\n**السبب:** ${reason}`).catch(() => {});
-      return true;
-    }
-
-    if (cmd === 'سحب') {
-      const targetMember = message.mentions.members.first();
-      if (!targetMember) {
-        await message.reply('❌ منشن العضو الذي تريد سحبه، مثال: `سحب @عضو`').catch(() => {});
-        return true;
-      }
-
-      if (!targetMember.voice?.channel) {
-        await message.reply('❌ العضو المذكور غير متواجد في أي روم صوتي حالياً.').catch(() => {});
-        return true;
-      }
-
-      const voiceChannel = message.guild.channels.cache.get(TARGET_VOICE_CHANNEL_ID);
-      if (!voiceChannel) {
-        await message.reply('❌ الروم الصوتي المحدد غير موجود في السيرفر.').catch(() => {});
-        return true;
-      }
-
-      await targetMember.voice.setChannel(voiceChannel, `سحب بواسطة ${message.author.tag}`);
-      await message.reply(`🔊 تم سحب **${targetMember.user.tag}** إلى <#${TARGET_VOICE_CHANNEL_ID}> بنجاح.`).catch(() => {});
-      return true;
-    }
-
-    return false;
-  } catch (error) {
-    logger.error('Error in handleStaffDirectCommands:', error);
-    await message.reply('❌ حدث خطأ أثناء تنفيذ الأمر. تأكد من صلاحيات البوت وترتيب رتبه.').catch(() => {});
-    return true;
-  }
-}
-
-export async function handleOffer(message) {
-  try {
-    if (!message.content?.trim() && message.attachments.size === 0) return;
-    await message.channel.send({ content: DIVIDER_LINE_GIF });
-  } catch (error) {
-    logger.error('Error in handleOffer:', error);
-  }
-}
-
+// ==========================================
+// دالة الاقتراحات
+// ==========================================
 async function handleSuggestion(message) {
   try {
     const rawText = message.content.trim();
+
+    // لو الرسالة فاضية تماماً (بدون نص ولا مرفقات) نتجاهلها
     if (!rawText && message.attachments.size === 0) return;
 
     const displayName = message.member?.displayName || message.author.username;
     const avatar = message.author.displayAvatarURL({ extension: 'png', size: 256 });
     const unix = Math.floor(Date.now() / 1000);
 
+    // الوقت بصيغة: 26/11/2026 14:03
     const footerDate = new Date().toLocaleString('en-GB', {
       timeZone: SUGGESTION_TIMEZONE,
       day: '2-digit',
@@ -486,6 +119,7 @@ async function handleSuggestion(message) {
       hour12: false,
     }).replace(',', '');
 
+    // نص الاقتراح داخل بلوك كود (مع تنظيفه وقص الطويل)
     const safeText = (rawText || '—').replace(/`/g, 'ˋ').slice(0, 1000);
 
     const embed = new EmbedBuilder()
@@ -502,6 +136,7 @@ async function handleSuggestion(message) {
         iconURL: avatar,
       });
 
+    // الصورة المرفقة تظهر على اليمين (مصغرة)، وإلا نعرض صورة الشخص
     const files = [];
     const image = message.attachments.find(a => a.contentType?.startsWith('image/'));
     if (image) {
@@ -513,109 +148,269 @@ async function handleSuggestion(message) {
       embed.setThumbnail(avatar);
     }
 
-    try {
-      await message.channel.send({
-        embeds: [embed],
-        components: [buildVoteRow(0, 0)],
-        files,
-      });
-    } catch (sendError) {
-      // غالباً الإيموجي المخصص غير موجود أو البوت ما يشوفه: نعيد المحاولة بإيموجي عادي
-      logger.error('Suggestion send failed, retrying with default emojis:', sendError);
-      enableEmojiFallback();
-      await message.channel.send({
-        embeds: [embed],
-        components: [buildVoteRow(0, 0)],
-        files,
-      });
-    }
+    // نرسل الاقتراح أول (يعيد رفع الصورة)، وبعدها نحذف رسالة الشخص
+    await message.channel.send({
+      embeds: [embed],
+      components: [buildVoteRow(0, 0)],
+      files,
+    });
     await message.delete().catch(() => {});
   } catch (error) {
     logger.error('Error handling suggestion:', error);
   }
 }
 
-async function handleEmbedCommand(message) {
-  const raw = message.content.trim();
-  if (!raw.startsWith('تصميم')) return false;
+// ==========================================
+// دوال مساعدة لأوامر الإدارة
+// ==========================================
+function say(message, text) {
+  return message.channel
+    .send({ content: `${MOD} ${text}`, allowedMentions: { parse: [] } })
+    .catch(() => null);
+}
 
-  const rest = raw.slice('تصميم'.length).trim();
-  if (!rest) {
-    await message.reply('اكتب هكذا: `تصميم العنوان | النص`').catch(() => {});
-    return true;
+// هل الشخص عنده الرول المطلوب أو رول فوقه؟
+function isStaff(member) {
+  if (!member) return false;
+  if (member.guild.ownerId === member.id) return true;
+  const base = member.guild.roles.cache.get(STAFF_ROLE_ID);
+  if (!base) return member.roles.cache.has(STAFF_ROLE_ID);
+  return member.roles.highest.position >= base.position;
+}
+
+// هل المنفّذ يقدر يتصرف على الهدف (رتبته أعلى من رتبة الهدف)؟
+function canActOn(author, target) {
+  if (author.guild.ownerId === author.id) return true;
+  if (target.id === target.guild.ownerId) return false;
+  return author.roles.highest.position > target.roles.highest.position;
+}
+
+// يجيب أول عضو منشنه الشخص
+async function getTarget(message) {
+  const user = message.mentions.users.first();
+  if (!user) return null;
+  const cached = message.mentions.members?.get(user.id);
+  if (cached) return cached;
+  return message.guild.members.fetch(user.id).catch(() => null);
+}
+
+// يحول 10m / 2h / 1d / 30s (أو بالعربي: د / س / ي / ث) إلى ميلي ثانية
+function parseDuration(text) {
+  if (!text) return DEFAULT_TIMEOUT_MS;
+  const m = text.trim().toLowerCase().match(/^(\d+)\s*(s|m|h|d|ث|د|س|ي)?$/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  const unit = m[2] || 'm';
+  const mult = {
+    s: 1000, 'ث': 1000,
+    m: 60000, 'د': 60000,
+    h: 3600000, 'س': 3600000,
+    d: 86400000, 'ي': 86400000,
+  }[unit];
+  const ms = n * mult;
+  if (!ms || ms <= 0) return null;
+  return Math.min(ms, MAX_TIMEOUT_MS);
+}
+
+function formatDuration(ms) {
+  const d = Math.floor(ms / 86400000);
+  const h = Math.floor((ms % 86400000) / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  const parts = [];
+  if (d) parts.push(`${d} يوم`);
+  if (h) parts.push(`${h} ساعة`);
+  if (m) parts.push(`${m} دقيقة`);
+  if (s && !d && !h) parts.push(`${s} ثانية`);
+  return parts.join(' و ') || '0';
+}
+
+// ==========================================
+// أوامر الإدارة
+// ==========================================
+
+// تف @عضو  →  حظر
+async function cmdBan(message) {
+  const user = message.mentions.users.first();
+  if (!user) return false; // بدون منشن نتجاهل
+
+  if (user.id === message.author.id) return say(message, '**ما تقدر تحظر نفسك**');
+  if (user.id === message.client.user.id) return say(message, '**ما أقدر أحظر نفسي**');
+
+  const target = await getTarget(message);
+  if (target) {
+    if (!canActOn(message.member, target)) {
+      return say(message, '**ما تقدر تحظر عضو رتبته مثل رتبتك أو أعلى**');
+    }
+    if (!target.bannable) {
+      return say(message, '**ما أقدر أحظره، رتبته أعلى من رتبة البوت أو ما عندي صلاحية**');
+    }
   }
 
-  const [first, ...others] = rest.split('|');
-  const hasTitle = others.length > 0;
-  const title = hasTitle ? first.trim() : null;
-  const description = (hasTitle ? others.join('|') : first).trim();
+  await message.guild.members.ban(user.id, { reason: `Banned by ${message.author.tag}` });
+  return say(message, `**تم حظر <@${user.id}> بنجاح**`);
+}
 
-  if (!description) {
-    await message.reply('❌ اكتب نصًا بعد `|`').catch(() => {});
-    return true;
+// مسح 500  →  يمسح رسائل الأعضاء فقط (ولا يمسح رسائل البوتات)
+async function cmdClear(message, args) {
+  const n = parseInt(args[0], 10);
+  if (!n || n < 1) {
+    return say(message, `**الاستخدام:** \`مسح 100\` (من 1 إلى ${MAX_CLEAR} رسالة)`);
   }
 
-  const embed = new EmbedBuilder()
-    .setColor(0x1e1f22)
-    .setDescription(description.slice(0, 4096));
-
-  if (title) embed.setTitle(title.slice(0, 256));
-
-  const image = message.attachments.find((a) => a.contentType?.startsWith('image/'));
-  if (image) embed.setImage(image.url);
-
-  await message.channel.send({ embeds: [embed] }).catch(() => {});
+  const amount = Math.min(n, MAX_CLEAR);
   await message.delete().catch(() => {});
+
+  let total = 0;
+  let remaining = amount;
+  let lastId;
+
+  while (remaining > 0) {
+    const fetched = await message.channel.messages.fetch({
+      limit: 100,
+      ...(lastId ? { before: lastId } : {}),
+    });
+    if (fetched.size === 0) break;
+
+    lastId = fetched.last().id;
+
+    // نستبعد رسائل البوتات تماماً ولا نمسحها
+    const userMessages = fetched
+      .filter(m => !m.author.bot)
+      .first(remaining);
+
+    if (userMessages.length > 0) {
+      const deleted = await message.channel.bulkDelete(userMessages, true);
+      total += deleted.size;
+      remaining -= deleted.size;
+    }
+
+    // إذا وصلنا لرسائل أقدم من 14 يوم و bulkDelete ما مسحها، نوقف لتجنب حلقة لا نهائية
+    const hasOldMessages = fetched.some(m => !m.author.bot && (Date.now() - m.createdTimestamp) > 14 * 86400000);
+    if (hasOldMessages && userMessages.length > 0) break;
+  }
+
+  const notice = await say(message, `**تم مسح ${total} رسالة (بدون المساس برسائل البوتات)**`);
+  setTimeout(() => notice?.delete().catch(() => {}), 5000);
   return true;
 }
 
-// أمر: Come in, my friend  -> البوت يدخل الروم الصوتي الذي أنت فيه (للإدارة فقط)
-async function handleJoinVoice(message) {
-  const voice = await getVoiceLib();
-  if (!voice) {
-    await message.reply('❌ ميزة الصوت غير متاحة حالياً (المكتبة غير منصّبة).').catch(() => {});
-    return;
-  }
-  const { joinVoiceChannel, entersState, VoiceConnectionStatus } = voice;
+// رول @عضو @رول  →  يعطي الرول
+async function cmdRole(message) {
+  const role = message.mentions.roles.first();
+  const target = role ? await getTarget(message) : null;
 
-  const voiceChannel = message.member?.voice?.channel;
-
-  if (!voiceChannel) {
-    await message.reply('❌ لازم تكون داخل روم صوتي أول.').catch(() => {});
-    return;
-  }
-
-  const me = message.guild.members.me;
-  const perms = voiceChannel.permissionsFor(me);
-  if (!perms?.has(['Connect', 'Speak'])) {
-    await message.reply('❌ ما عندي صلاحية الدخول لهذا الروم.').catch(() => {});
-    return;
+  if (!role || !target) {
+    return say(
+      message,
+      '**طريقة الاستخدام:**\n' +
+      'اكتب `رول` ثم منشن العضو ثم منشن الرول.\n' +
+      'مثال: `رول @العضو @الرول`\n' +
+      'وبيعطيه البوت الرول.',
+    );
   }
 
+  const isOwner = message.guild.ownerId === message.author.id;
+
+  if (role.managed || role.id === message.guild.id) {
+    return say(message, '**هذا الرول ما ينعطى (رول بوت أو @everyone)**');
+  }
+  if (!isOwner && role.position >= message.member.roles.highest.position) {
+    return say(message, '**ما تقدر تعطي رول رتبته مثل رتبتك أو أعلى**');
+  }
+  if (!role.editable) {
+    return say(message, '**ما أقدر أعطي هذا الرول، رتبته أعلى من رتبة البوت**');
+  }
+  if (target.roles.cache.has(role.id)) {
+    return say(message, `**<@${target.id}> عنده الرول <@&${role.id}> من قبل**`);
+  }
+
+  await target.roles.add(role, `Role given by ${message.author.tag}`);
+  return say(message, `**تم إعطاء <@&${role.id}> لـ <@${target.id}>**`);
+}
+
+// سكت @عضو 10m  /  ميوت @عضو 1h  →  تايم أوت
+async function cmdTimeout(message, args) {
+  const target = await getTarget(message);
+  if (!target) return false; // بدون منشن نتجاهل
+
+  if (target.id === message.author.id) return say(message, '**ما تقدر تسكّت نفسك**');
+
+  if (!canActOn(message.member, target)) {
+    return say(message, '**ما تقدر تسكّت عضو رتبته مثل رتبتك أو أعلى**');
+  }
+  if (!target.moderatable) {
+    return say(message, '**ما أقدر أسكّته، رتبته أعلى من رتبة البوت أو ما عندي صلاحية**');
+  }
+
+  const durationArg = args.find(a => !a.startsWith('<@'));
+  const ms = parseDuration(durationArg);
+  if (!ms) {
+    return say(message, '**مدة غير صحيحة.** أمثلة: `سكت @العضو 10m` أو `1h` أو `2d` (m دقايق، h ساعات، d أيام)');
+  }
+
+  await target.timeout(ms, `Timeout by ${message.author.tag}`);
+  return say(message, `**تم إسكات <@${target.id}> لمدة ${formatDuration(ms)}**`);
+}
+
+// سحب @عضو  →  يسحبه للروم الصوتي
+async function cmdPull(message) {
+  const target = await getTarget(message);
+  if (!target) return false; // بدون منشن نتجاهل
+
+  const channel =
+    message.guild.channels.cache.get(PULL_VOICE_CHANNEL_ID) ||
+    (await message.guild.channels.fetch(PULL_VOICE_CHANNEL_ID).catch(() => null));
+
+  if (!channel) return say(message, '**ما لقيت الروم الصوتي، تأكد من الايدي**');
+
+  if (!target.voice.channel) {
+    return say(message, '**العضو مو داخل روم صوتي، ما أقدر أسحبه**');
+  }
+
+  await target.voice.setChannel(channel, `Pulled by ${message.author.tag}`);
+  return say(message, `**تم سحب <@${target.id}> إلى <#${channel.id}>**`);
+}
+
+const HANDLERS = {
+  ban: cmdBan,
+  clear: cmdClear,
+  role: cmdRole,
+  timeout: cmdTimeout,
+  pull: cmdPull,
+};
+
+// كلمة → أمر
+const LOOKUP = new Map();
+for (const [name, words] of Object.entries(WORDS)) {
+  for (const w of words) LOOKUP.set(w, HANDLERS[name]);
+}
+
+// ترجع true لو تعاملت مع الرسالة
+async function handleModerationCommand(message) {
   try {
-    const connection = joinVoiceChannel({
-      channelId: voiceChannel.id,
-      guildId: message.guild.id,
-      adapterCreator: message.guild.voiceAdapterCreator,
-      selfDeaf: true,
-    });
+    const [cmd, ...args] = message.content.trim().split(/\s+/);
+    const handler = LOOKUP.get(cmd);
+    if (!handler) return false;
 
-    await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
-    await message.reply(`✅ دخلت **${voiceChannel.name}**`).catch(() => {});
+    // غير الإدارة: نتجاهل بدون أي رد
+    if (!isStaff(message.member)) return false;
+
+    const result = await handler(message, args);
+    return result !== false;
   } catch (error) {
-    logger.error('join voice failed:', error);
-    await message.reply('❌ ما قدرت أدخل الروم.').catch(() => {});
+    logger.error('Error handling moderation command:', error);
+    await say(message, '**صار خطأ وأنا أنفذ الأمر، غالباً صلاحيات البوت ناقصة**');
+    return true;
   }
 }
 
+// ==========================================
+// دالة الرد التلقائي (نظيفة وتعمل بدون توقف)
+// ==========================================
 function handleAutoResponse(message) {
   try {
     const content = message.content.trim().toLowerCase();
-
-    // "خط" و "تفضل": فقط للرتبة الإدارية وما فوقها
-    if (STAFF_ONLY_REPLIES.has(content) && !hasRequiredRoleOrHigher(message.member, message.guild)) {
-      return;
-    }
 
     if (content === 'ip') {
       message.reply('144.217.62.159:7777').catch(() => {});
@@ -625,24 +420,15 @@ function handleAutoResponse(message) {
       message.reply('https://cdn.discordapp.com/attachments/1391737614926614588/1555914383253708850/standard-1.gif?backend=b2&ex=6ac2ea70&is=6ac198f0&hm=15533f388cc6ffddc683615e6f416376bd0bd16b83a7ec36e905c0037bc320d7&').catch(() => {});
     } else if (content === 'رابط') {
       message.reply('𝐃𝐙  𝐓𝐎𝐏  | 𝐌𝐎𝐃𝐒  2𝐊\nhttps://discord.gg/CdGddfWQZq').catch(() => {});
-    } else if (content === 'تفضل') {
-      message.reply(TAFADDAL_REPLY).catch(() => {});
-    } else if (content === 'شعار' || content === 'شعهار') {
-      message.reply(CLAN_TAG_REPLY).catch(() => {});
-    } else if (content === 'تقديم') {
-      message.reply(TAQDIM_REPLY).catch(() => {});
-    } else if (content === 'اعلان' || content === 'إعلان') {
-      message.reply(IALAN_REPLY).catch(() => {});
-    } else if (content === 'come in, my friend') {
-      if (hasRequiredRoleOrHigher(message.member, message.guild)) {
-        handleJoinVoice(message);
-      }
     }
   } catch (error) {
     logger.error('Error handling auto response:', error);
   }
 }
 
+// ==========================================
+// معالج أوامر البريفكس
+// ==========================================
 async function handlePrefixCommand(message, client) {
   try {
     const guildConfig = await getGuildConfig(client, message.guild.id);
