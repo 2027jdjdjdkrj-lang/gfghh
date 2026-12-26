@@ -1,460 +1,120 @@
-import { Events, EmbedBuilder, AttachmentBuilder, PermissionsBitField } from 'discord.js';
+import crypto from 'node:crypto';
+import { Events, PermissionsBitField } from 'discord.js';
 import { logger } from '../utils/logger.js';
-import { parsePrefixCommand } from '../utils/prefixParser.js';
-import { supportsPrefixExecution, executePrefixCommand, resolvePrefixAccessKey } from '../utils/messageAdapter.js';
-import { resolveCommandAlias, resolveSubcommandAlias } from '../config/commands/commandAliases.js';
-import { getPrefixRestriction } from '../config/commands/prefixRestrictions.js';
-import { getGuildConfig } from '../services/config/guildConfig.js';
-import { getCommandPrefix, getBotMessage, isBotOwner, isCommandCategoryEnabled, isMaintenanceMode } from '../config/bot.js';
-import { enforceAbuseProtection, formatCooldownDuration } from '../utils/abuseProtection.js';
-import { createEmbed } from '../utils/embeds.js';
-import { isCommandEnabled } from '../services/commandAccessService.js';
-import { buildVoteRow, enableEmojiFallback } from '../utils/suggestionVotes.js';
 
-const SUGGESTION_CHANNEL_ID = '1437792846907183165';
+// مدة التايم أوت (مثال: 24 ساعة)
+const TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
-const OFFERS_CHANNEL_IDS = new Set([
-  '1435618260581355603',
-  '1525244109470695555',
-  '1525308016730312714',
-  '1525243825121923383',
-  '1525243892264472729',
-  '1509592290300137683',
-  '1524895972763766845',
+// رتب مستثناة من الحماية (اختياري)
+const BYPASS_ROLE_IDS = new Set([
+  '1414751141706731691',
 ]);
 
-const DIVIDER_LINE_GIF =
-  'https://cdn.discordapp.com/attachments/1391737614926614588/1555914383253708850/standard-1.gif?backend=b2&ex=6ac2ea70&is=6ac198f0&hm=15533f388cc6ffddc683615e6f416376bd0bd16b83a7ec36e905c0037bc320d7&';
-const DIVIDER_FALLBACK = '────────────────────────────────────';
+// بصمات SHA-256 للصور المحظورة (أضف بصمة الصورة هنا بعد أول رصد أو بحسابها)
+const BLOCKED_IMAGE_HASHES = new Set([
+  // 'ضع_هنا_sha256_للصورة',
+]);
 
-const START_EMOJI_FULL = '<:moderator:1519524179396005908>';
-const MOD = START_EMOJI_FULL;
-const SUGGESTION_TIMEZONE = 'Asia/Riyadh';
+// كلمات مفتاحية شائعة في صور الاحتيال (تُستخدم فقط إذا فعّلت OCR)
+const SCAM_KEYWORDS = [
+  'mrbeast',
+  'activate code',
+  'withdrawal success',
+  'promo code',
+  'cryptocurrency casino',
+];
 
-const STAFF_ROLE_ID = '1414751141706731691';
-const TAFADDAL_ROLE_ID = '1391735874924052560';
-
-const TAFADDAL_REPLY = `> **السلام عليڪم**
-> **هـنـا طـاقـم عمـل**
-
-> **معـڪ الـعضو <@1382453552081010709> ڪيف يمكـنـني خدمتك :**
-https://cdn.discordapp.com/attachments/1399176418415607870/1468651951339339796/1339174610775703626.gif?ex=6984cc37&is=69837ab7&hm=72ae6401246f68cb693b3517d083d6d3ffcfc00ff35d561f5c7628cf48469052&`;
-
-const MAX_CLEAR = 1000;
-const MAX_CLEAR_PAGES = 30;
-const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
-const MAX_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000;
-
-const WORDS = {
-  ban: ['تف', 'بان'],
-  clear: ['مسح'],
-  role: ['رول'],
-  timeout: ['سكت', 'ميوت'],
-};
-
-export default {
-  name: Events.MessageCreate,
-  async execute(message, client) {
-    try {
-      if (message.author.bot || !message.guild) return;
-
-      if (message.channel.id === SUGGESTION_CHANNEL_ID) {
-        await handleSuggestion(message);
-        return;
-      }
-
-      if (OFFERS_CHANNEL_IDS.has(message.channel.id)) {
-        await handleOfferMessage(message);
-        return;
-      }
-
-      if (await handleModerationCommand(message)) return;
-
-      if (await handleAutoResponse(message)) return;
-
-      await handlePrefixCommand(message, client);
-    } catch (error) {
-      logger.error('Error in messageCreate event:', error);
-    }
-  },
-};
-
-async function handleOfferMessage(message) {
-  try {
-    if (!message.content?.trim() && message.attachments.size === 0) return;
-    await message.channel.send({ content: DIVIDER_LINE_GIF }).catch(async () => {
-      await message.channel.send({ content: DIVIDER_FALLBACK }).catch(() => {});
-    });
-  } catch (error) {
-    logger.error('Error in handleOfferMessage:', error);
-  }
+async function computeAttachmentHash(url) {
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const buf = Buffer.from(await res.arrayBuffer());
+  return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-async function handleSuggestion(message) {
-  try {
-    const rawText = message.content.trim();
-    if (!rawText && message.attachments.size === 0) return;
+export async function checkScamImage(message) {
+  if (!message.guild || message.author.bot) return false;
+  if (message.attachments.size === 0) return false;
 
-    const member = message.member || (await message.guild.members.fetch(message.author.id).catch(() => null));
-    const displayName = member?.displayName || message.author.username;
-    const avatar = message.author.displayAvatarURL({ extension: 'png', size: 256 });
-    const unix = Math.floor(Date.now() / 1000);
+  const member =
+    message.member ?? (await message.guild.members.fetch(message.author.id).catch(() => null));
+  if (!member) return false;
 
-    const footerDate = new Date()
-      .toLocaleString('en-GB', {
-        timeZone: SUGGESTION_TIMEZONE,
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      })
-      .replace(',', '');
+  // استثناء الإدارة والرتب المحددة
+  if (
+    member.id === message.guild.ownerId ||
+    member.permissions.has(PermissionsBitField.Flags.Administrator) ||
+    member.roles.cache.some((r) => BYPASS_ROLE_IDS.has(r.id))
+  ) {
+    return false;
+  }
 
-    const safeText = (rawText || '—').replace(/`/g, 'ˋ').slice(0, 1000);
+  let matched = false;
 
-    const embed = new EmbedBuilder()
-      .setColor(0x2b2d31)
-      .setTitle(`${START_EMOJI_FULL} **New Suggestion!**`)
-      .addFields(
-        { name: '**Status**', value: '**Under Review**', inline: true },
-        { name: '**User**', value: `**<@${message.author.id}>**`, inline: true },
-        { name: '**Time**', value: `**<t:${unix}:f>**`, inline: true },
-        { name: '**Suggestion**', value: `\`\`\`\n${safeText}\n\`\`\`` },
-      )
-      .setFooter({
-        text: `Suggestion sent by : ${displayName} • ${footerDate}`,
-        iconURL: avatar,
-      });
+  for (const attachment of message.attachments.values()) {
+    const isImage =
+      attachment.contentType?.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif)$/i.test(attachment.name || '');
+    if (!isImage) continue;
 
-    const files = [];
-    const image = message.attachments.find((a) => a.contentType?.startsWith('image/'));
-    if (image) {
-      const ext = (image.name?.split('.').pop() || 'png').toLowerCase();
-      const fileName = `suggestion.${ext}`;
-      files.push(new AttachmentBuilder(image.url, { name: fileName }));
-      embed.setThumbnail(`attachment://${fileName}`);
-    } else {
-      embed.setThumbnail(avatar);
+    // 1) فحص البصمة (SHA-256)
+    if (BLOCKED_IMAGE_HASHES.size > 0) {
+      const hash = await computeAttachmentHash(attachment.url).catch(() => null);
+      if (hash && BLOCKED_IMAGE_HASHES.has(hash)) {
+        matched = true;
+        break;
+      }
     }
 
+    // 2) OCR اختياري (يتطلب: npm i tesseract.js)
+    // إذا لم تثبّته، اترك هذا الجزء معلّقاً
     try {
-      await message.channel.send({
-        embeds: [embed],
-        components: [buildVoteRow(0, 0)],
-        files,
-      });
+      const { createWorker } = await import('tesseract.js');
+      const worker = await createWorker('eng');
+      const { data } = await worker.recognize(attachment.url);
+      await worker.terminate();
+
+      const text = (data?.text || '').toLowerCase();
+      if (SCAM_KEYWORDS.some((k) => text.includes(k))) {
+        matched = true;
+        break;
+      }
     } catch {
-      enableEmojiFallback();
-      await message.channel.send({
-        embeds: [embed],
-        components: [buildVoteRow(0, 0, true)],
-        files,
-      });
+      // تجاهل إذا لم تكن tesseract.js مثبتة
     }
-
-    await message.delete().catch(() => {});
-  } catch (error) {
-    logger.error('Error handling suggestion:', error);
-  }
-}
-
-function say(message, text) {
-  return message.channel
-    .send({ content: `${MOD} ${text}`, allowedMentions: { parse: [] } })
-    .catch(() => null);
-}
-
-async function getAuthorMember(message) {
-  if (message.member) return message.member;
-  return message.guild.members.fetch(message.author.id).catch(() => null);
-}
-
-async function hasRoleOrHigher(member, guild, roleId) {
-  if (!member || !guild || !roleId) return false;
-  if (member.id === guild.ownerId || member.permissions?.has(PermissionsBitField.Flags.Administrator)) {
-    return true;
-  }
-  if (member.roles?.cache?.has(roleId)) return true;
-
-  const targetRole = guild.roles.cache.get(roleId) || (await guild.roles.fetch(roleId).catch(() => null));
-  if (!targetRole) return false;
-  return (member.roles?.highest?.position ?? 0) >= targetRole.position;
-}
-
-function isStaff(member) {
-  return Boolean(member?.roles?.cache?.has(STAFF_ROLE_ID));
-}
-
-function canActOn(author, target) {
-  if (!author || !target) return false;
-  if (author.guild.ownerId === author.id) return true;
-  if (target.id === target.guild.ownerId) return false;
-  return (author.roles.highest?.position ?? 0) > (target.roles.highest?.position ?? 0);
-}
-
-async function getTarget(message) {
-  const user = message.mentions.users.first();
-  if (!user) return null;
-  return message.mentions.members?.get(user.id) || (await message.guild.members.fetch(user.id).catch(() => null));
-}
-
-function parseDuration(text) {
-  if (!text) return DEFAULT_TIMEOUT_MS;
-  const m = text.trim().toLowerCase().match(/^(\d+)\s*(s|m|h|d|ث|د|س|ي)?$/);
-  if (!m) return null;
-  const n = Number(m[1]);
-  const unit = m[2] || 'm';
-  const mult = {
-    s: 1000, ث: 1000,
-    m: 60000, د: 60000,
-    h: 3600000, س: 3600000,
-    d: 86400000, ي: 86400000,
-  }[unit];
-  const ms = n * mult;
-  if (!ms || ms <= 0) return null;
-  return Math.min(ms, MAX_TIMEOUT_MS);
-}
-
-function formatDuration(ms) {
-  const d = Math.floor(ms / 86400000);
-  const h = Math.floor((ms % 86400000) / 3600000);
-  const m = Math.floor((ms % 3600000) / 60000);
-  const s = Math.floor((ms % 60000) / 1000);
-  const parts = [];
-  if (d) parts.push(`${d} يوم`);
-  if (h) parts.push(`${h} ساعة`);
-  if (m) parts.push(`${m} دقيقة`);
-  if (s && !d && !h) parts.push(`${s} ثانية`);
-  return parts.join(' و ') || '0';
-}
-
-async function cmdBan(message) {
-  const user = message.mentions.users.first();
-  if (!user) return false;
-  if (user.id === message.author.id) return say(message, '**ما تقدر تحظر نفسك**');
-  if (user.id === message.client.user.id) return say(message, '**ما أقدر أحظر نفسي**');
-
-  const authorMember = await getAuthorMember(message);
-  const target = await getTarget(message);
-  if (target) {
-    if (!canActOn(authorMember, target)) return say(message, '**ما تقدر تحظر عضو رتبته مثل رتبتك أو أعلى**');
-    if (!target.bannable) return say(message, '**ما أقدر أحظره، رتبته أعلى من رتبة البوت أو ما عندي صلاحية**');
   }
 
-  await message.guild.members.ban(user.id, { reason: `Banned by ${message.author.tag}` });
-  return say(message, `**تم حظر <@${user.id}> بنجاح**`);
-}
+  if (!matched) return false;
 
-async function cmdClear(message, args) {
-  const n = parseInt(args[0], 10);
-  if (!n || n < 1) return say(message, `**الاستخدام:** \`مسح 100\` (من 1 إلى ${MAX_CLEAR} رسالة)`);
-
-  const amount = Math.min(n, MAX_CLEAR);
   await message.delete().catch(() => {});
 
-  let total = 0;
-  let remaining = amount;
-  let lastId;
-  let pages = 0;
-  const fourteenDaysAgo = Date.now() - 14 * 86400000;
-
-  while (remaining > 0 && pages < MAX_CLEAR_PAGES) {
-    pages++;
-    const fetched = await message.channel.messages.fetch({
-      limit: 100,
-      ...(lastId ? { before: lastId } : {}),
-    });
-    if (fetched.size === 0) break;
-    lastId = fetched.last().id;
-
-    const deletable = fetched
-      .filter((m) => !m.author.bot && m.createdTimestamp > fourteenDaysAgo)
-      .first(remaining);
-
-    if (deletable.length > 0) {
-      const deleted = await message.channel.bulkDelete(deletable, true);
-      total += deleted.size;
-      remaining -= deleted.size;
-    }
-
-    if (fetched.some((m) => !m.author.bot && m.createdTimestamp <= fourteenDaysAgo)) break;
+  if (member.moderatable) {
+    await member
+      .timeout(TIMEOUT_MS, 'إرسال صورة احتيال/سبام (Anti-Scam)')
+      .catch(() => {});
   }
 
-  const notice = await say(message, `**تم مسح ${total} رسالة (بدون المساس برسائل البوتات)**`);
-  setTimeout(() => notice?.delete().catch(() => {}), 5000);
+  const warn = await message.channel
+    .send({
+      content: `🚫 تم حذف رسالة <@${message.author.id}> وإعطاؤه تايم أوت بسبب إرسال صورة احتيال.`,
+      allowedMentions: { users: [message.author.id] },
+    })
+    .catch(() => null);
+
+  if (warn) {
+    setTimeout(() => warn.delete().catch(() => {}), 6000);
+  }
+
+  logger.warn(`Anti-scam triggered for ${message.author.tag} (${message.author.id}) in ${message.guild.id}`);
   return true;
 }
 
-async function cmdRole(message) {
-  const role = message.mentions.roles.first();
-  const target = role ? await getTarget(message) : null;
-  if (!role || !target) return say(message, '**مثال:** `رول @العضو @الرول`');
-
-  const authorMember = await getAuthorMember(message);
-  const isOwner = message.guild.ownerId === message.author.id;
-
-  if (role.managed || role.id === message.guild.id) return say(message, '**هذا الرول ما ينعطى**');
-  if (!isOwner && (authorMember?.roles.highest?.position ?? 0) <= role.position) {
-    return say(message, '**ما تقدر تعطي رول رتبته مثل رتبتك أو أعلى**');
-  }
-  if (!role.editable) return say(message, '**ما أقدر أعطي هذا الرول، رتبته أعلى من رتبة البوت**');
-  if (target.roles.cache.has(role.id)) return say(message, `**<@${target.id}> عنده الرول <@&${role.id}> من قبل**`);
-
-  await target.roles.add(role, `Role given by ${message.author.tag}`);
-  return say(message, `**تم إعطاء <@&${role.id}> لـ <@${target.id}>**`);
-}
-
-async function cmdTimeout(message, args) {
-  const target = await getTarget(message);
-  if (!target) return false;
-  if (target.id === message.author.id) return say(message, '**ما تقدر تسكّت نفسك**');
-
-  const authorMember = await getAuthorMember(message);
-  if (!canActOn(authorMember, target)) return say(message, '**ما تقدر تسكّت عضو رتبته مثل رتبتك أو أعلى**');
-  if (!target.moderatable) return say(message, '**ما أقدر أسكّته**');
-
-  const durationArg = args.find((a) => !a.startsWith('<@'));
-  const ms = parseDuration(durationArg);
-  if (!ms) return say(message, '**مدة غير صحيحة.** أمثلة: `سكت @العضو 10m` أو `1h` أو `2d`');
-
-  await target.timeout(ms, `Timeout by ${message.author.tag}`);
-  return say(message, `**تم إسكات <@${target.id}> لمدة ${formatDuration(ms)}**`);
-}
-
-const HANDLERS = { ban: cmdBan, clear: cmdClear, role: cmdRole, timeout: cmdTimeout };
-const LOOKUP = new Map();
-for (const [name, words] of Object.entries(WORDS)) {
-  for (const w of words) LOOKUP.set(w, HANDLERS[name]);
-}
-
-async function handleModerationCommand(message) {
-  try {
-    const [cmd, ...args] = message.content.trim().split(/\s+/);
-    const handler = LOOKUP.get(cmd);
-    if (!handler) return false;
-
-    const authorMember = await getAuthorMember(message);
-    if (!isStaff(authorMember)) return false;
-
-    const result = await handler(message, args);
-    return result !== false;
-  } catch (error) {
-    logger.error('Error handling moderation command:', error);
-    await say(message, '**صار خطأ وأنا أنفذ الأمر**');
-    return true;
-  }
-}
-
-async function handleAutoResponse(message) {
-  try {
-    const content = message.content.trim().toLowerCase();
-    if (content === 'ip') {
-      await message.reply('144.217.62.159:7777').catch(() => {});
-      return true;
+export default {
+  name: Events.MessageCreate,
+  async execute(message) {
+    try {
+      await checkScamImage(message);
+    } catch (error) {
+      logger.error('Error in antiScamImage:', error);
     }
-    if (content === 'fayt') {
-      await message.reply('pr.sampdroid.app:7777').catch(() => {});
-      return true;
-    }
-    if (content === 'خط') {
-      await message.reply(DIVIDER_LINE_GIF).catch(async () => {
-        await message.reply(DIVIDER_FALLBACK).catch(() => {});
-      });
-      return true;
-    }
-    if (content === 'رابط') {
-      await message.reply('𝐃𝐙  𝐓𝐎𝐏  | 𝐌𝐎𝐃𝐒  2𝐊\nhttps://discord.gg/CdGddfWQZq').catch(() => {});
-      return true;
-    }
-    if (content === 'تفضل') {
-      const member = await getAuthorMember(message);
-      const allowed = await hasRoleOrHigher(member, message.guild, TAFADDAL_ROLE_ID);
-      if (!allowed) return true;
-      await message.reply(TAFADDAL_REPLY).catch(() => {});
-      return true;
-    }
-    return false;
-  } catch (error) {
-    logger.error('Error handling auto response:', error);
-    return false;
-  }
-}
-
-async function handlePrefixCommand(message, client) {
-  try {
-    const guildConfig = await getGuildConfig(client, message.guild.id);
-    const prefix = guildConfig?.prefix || getCommandPrefix();
-    const parsed = parsePrefixCommand(message.content, prefix);
-    if (!parsed) return;
-
-    let { commandName, args } = parsed;
-    const musicPrefixShortcut = commandName.toLowerCase();
-    const MUSIC_PREFIX_SHORTCUTS = new Set(['leave', 'pause', 'resume', 'skip', 'stop', 'volume']);
-    if (MUSIC_PREFIX_SHORTCUTS.has(musicPrefixShortcut)) {
-      commandName = 'music';
-      args = [musicPrefixShortcut, ...args];
-    }
-
-    const resolvedCommandName = resolveCommandAlias(commandName);
-    const command = client.commands.get(resolvedCommandName);
-    if (!command) return;
-
-    if (isMaintenanceMode() && !isBotOwner(message.author.id)) {
-      await message.channel.send({
-        embeds: [createEmbed({ title: 'Maintenance Mode', description: getBotMessage('maintenanceMode'), color: 'warning' })],
-      }).catch(() => {});
-      return;
-    }
-
-    if (!isCommandCategoryEnabled(command.category)) {
-      await message.channel.send({
-        embeds: [createEmbed({ title: 'Feature Disabled', description: getBotMessage('commandDisabled'), color: 'error' })],
-      }).catch(() => {});
-      return;
-    }
-
-    const restriction = getPrefixRestriction(command, args, resolveSubcommandAlias);
-    if (!supportsPrefixExecution(command) || restriction.blocked) {
-      if (restriction.blocked && restriction.reason) {
-        await message.channel.send({
-          embeds: [createEmbed({
-            title: 'Slash Command Only',
-            description: `${restriction.reason}\nUse \`/${resolvedCommandName}\` instead.`,
-            color: 'info',
-          })],
-        }).catch(() => {});
-      }
-      return;
-    }
-
-    if (!(await isCommandEnabled(client, message.guild.id, resolvePrefixAccessKey(command.data, args), command.category))) {
-      await message.channel.send({
-        embeds: [createEmbed({ title: 'Command Disabled', description: 'This command has been disabled for this server.', color: 'error' })],
-      }).catch(() => {});
-      return;
-    }
-
-    const abuseProtection = await enforceAbuseProtection(
-      { guildId: message.guild.id, user: message.author },
-      command,
-      resolvedCommandName,
-    );
-    if (!abuseProtection.allowed) {
-      const formattedCooldown = formatCooldownDuration(abuseProtection.remainingMs);
-      await message.channel.send({
-        embeds: [createEmbed({
-          title: 'Command Cooldown',
-          description: `This command is on cooldown. Please wait ${formattedCooldown} before trying again.`,
-          color: 'error',
-        })],
-      }).catch(() => {});
-      return;
-    }
-
-    await executePrefixCommand(command, message, args, client, prefix, guildConfig);
-  } catch (error) {
-    logger.error('Error handling prefix command:', error);
-  }
-}
+  },
+};
